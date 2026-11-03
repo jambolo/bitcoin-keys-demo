@@ -1,183 +1,190 @@
-import { Buffer } from '@/lib/polyfills'
-import { 
-  doubleSha256,
-  hash160
-} from '@/lib/crypto'
-import {
-  decodeBase58,
-  encodeBase58,
-} from './base58'
-import {
-  bech32Encode,
-  bech32Decode,
-  convertBits,
-} from './bech32'
+// Address generation, decoding, and validation
+import { bytesToHex, concatBytes, doubleSha256, hash160, hexToBytes, isHex } from './hash'
+import { decodeBase58, encodeBase58Check, isBase58 } from './base58'
+import { decodeSegwitAddress, encodeSegwitAddress, type Network } from './segwit'
+import { taprootOutputKey } from './taproot'
+import { validatePublicKey } from './keys'
 
-// Generate addresses from public key hash
-export async function generateAddresses(publicKeyHex: string): Promise<{
-  p2pkhAddress: string
-  p2shAddress: string
-  bech32Address: string
-  taprootAddress: string
-  publicKeyHash: string
-}> {
-  const publicKeyBytes = new Uint8Array(publicKeyHex.length / 2)
-  for (let i = 0; i < publicKeyHex.length; i += 2) {
-    publicKeyBytes[i / 2] = parseInt(publicKeyHex.substring(i, i + 2), 16)
-  }
-  
-  const publicKeyHash = await hash160(publicKeyBytes)
-  const publicKeyHashHex = Array.from(publicKeyHash).map(b => b.toString(16).padStart(2, '0')).join('')
-  
-  // P2PKH Address (Legacy)
-  const p2pkhPayload = new Uint8Array(21)
-  p2pkhPayload[0] = 0x00 // Mainnet prefix
-  p2pkhPayload.set(publicKeyHash, 1)
-  const p2pkhChecksum = await doubleSha256(p2pkhPayload)
-  const p2pkhWithChecksum = new Uint8Array(25)
-  p2pkhWithChecksum.set(p2pkhPayload)
-  p2pkhWithChecksum.set(p2pkhChecksum.slice(0, 4), 21)
-  const p2pkhAddress = encodeBase58(p2pkhWithChecksum)
-  
-  // P2SH Address (Script Hash)
-  const p2shPayload = new Uint8Array(21)
-  p2shPayload[0] = 0x05 // P2SH prefix
-  p2shPayload.set(publicKeyHash, 1)
-  const p2shChecksum = await doubleSha256(p2shPayload)
-  const p2shWithChecksum = new Uint8Array(25)
-  p2shWithChecksum.set(p2shPayload)
-  p2shWithChecksum.set(p2shChecksum.slice(0, 4), 21)
-  const p2shAddress = encodeBase58(p2shWithChecksum)
-  
-  // Bech32 Address (SegWit v0)
-  const witnessVersion = 0
-  const witnessProgram = Array.from(publicKeyHash)
-  const bech32Data = convertBits([witnessVersion, ...witnessProgram], 8, 5)
-  const bech32Address = bech32Encode('bc', bech32Data)
-  
-  // Taproot Address (SegWit v1)
-  const taprootVersion = 1
-  const taprootProgram = Array.from(publicKeyBytes.slice(1, 33)) // x-only pubkey
-  const taprootData = convertBits([taprootVersion, ...taprootProgram], 8, 5)
-  const taprootAddress = bech32Encode('bc', taprootData)
-  
-  return {
-    p2pkhAddress,
-    p2shAddress,
-    bech32Address,
-    taprootAddress,
-    publicKeyHash: publicKeyHashHex
-  }
+export type { Network }
+
+export type AddressType = 'p2pkh' | 'p2sh-p2wpkh' | 'p2wpkh' | 'p2tr'
+
+export const ADDRESS_TYPE_LABELS: Record<AddressType, string> = {
+  p2pkh: 'P2PKH (Legacy)',
+  'p2sh-p2wpkh': 'P2SH-P2WPKH (Nested SegWit)',
+  p2wpkh: 'P2WPKH (Native SegWit)',
+  p2tr: 'P2TR (Taproot)',
 }
 
-// Address validation and decoding
-export async function validateBitcoinAddress(address: string): Promise<{ valid: boolean; error?: string }> {
-  if (!address || typeof address !== 'string') {
-    return { valid: false, error: 'Invalid input' }
-  }
-  
-  try {
-    if (address.startsWith('bc1')) {
-      // Bech32 validation
-      const decoded = bech32Decode(address)
-      if (!decoded) {
-        return { valid: false, error: 'Invalid bech32 format' }
-      }
-      return { valid: true }
-    } else if (address.startsWith('1') || address.startsWith('3')) {
-      // Base58 validation
-      try {
-        const decoded = decodeBase58(address)
-        if (decoded.length !== 25) {
-          return { valid: false, error: 'Invalid address length' }
-        }
-        
-        // Verify checksum
-        const payload = decoded.slice(0, 21)
-        const checksum = decoded.slice(21)
-        const calculatedChecksum = await doubleSha256(payload)
-        const expectedChecksum = Array.from(calculatedChecksum.slice(0, 4))
-        
-        for (let i = 0; i < 4; i++) {
-          if (checksum[i] !== expectedChecksum[i]) {
-            return { valid: false, error: 'Checksum mismatch' }
-          }
-        }
-        
-        return { valid: true }
-      } catch {
-        return { valid: false, error: 'Invalid base58 format' }
-      }
-    }
-    
-    return { valid: false, error: 'Invalid address format' }
-  } catch {
-    return { valid: false, error: 'Invalid address' }
-  }
+export const ADDRESS_TYPE_NAMES: Record<AddressType, string> = {
+  p2pkh: 'P2PKH',
+  'p2sh-p2wpkh': 'P2SH-P2WPKH',
+  p2wpkh: 'P2WPKH',
+  p2tr: 'P2TR',
 }
 
-export function decodeAddress(address: string): { 
-  type: string
-  hash: string
-  checksum: string
-} | null {
-  try {
-    if (address.startsWith('bc1')) {
-      // Bech32 address
-      const decoded = bech32Decode(address)
-      if (!decoded) return null
-      
-      let type = 'Bech32 (SegWit)'
-      if (decoded.words.length > 0) {
-        const version = decoded.words[0]
-        if (version === 0) {
-          const data = convertBits(decoded.words.slice(1), 5, 8, false)
-          if (data.length === 20) {
-            type = 'P2WPKH (Native SegWit v0)'
-          } else if (data.length === 32) {
-            type = 'P2WSH (Native SegWit v0)'
-          }
-        } else if (version === 1) {
-          type = 'P2TR (Taproot)'
-        }
-      }
-      
-      return {
-        type,
-        hash: 'N/A for Bech32',
-        checksum: 'N/A for Bech32'
-      }
-    } else {
-      // Legacy address
-      const decoded = decodeBase58(address)
-      const prefix = decoded[0]
-      const hash = Array.from(decoded.slice(1, -4)).map(b => b.toString(16).padStart(2, '0')).join('')
-      const checksum = Array.from(decoded.slice(-4)).map(b => b.toString(16).padStart(2, '0')).join('')
-      
-      let type = 'Unknown'
-      if (prefix === 0x00) type = 'P2PKH (Legacy)'
-      else if (prefix === 0x05) type = 'P2SH (Script Hash)'
-      
-      return { type, hash, checksum }
+export const ADDRESS_TYPES: AddressType[] = ['p2pkh', 'p2sh-p2wpkh', 'p2wpkh', 'p2tr']
+
+const BASE58_VERSIONS: Record<Network, { p2pkh: number; p2sh: number }> = {
+  mainnet: { p2pkh: 0x00, p2sh: 0x05 },
+  testnet: { p2pkh: 0x6f, p2sh: 0xc4 },
+}
+
+// Builders
+
+export function p2pkhAddress(publicKeyHash: Uint8Array, network: Network = 'mainnet'): string {
+  return encodeBase58Check(concatBytes(new Uint8Array([BASE58_VERSIONS[network].p2pkh]), publicKeyHash))
+}
+
+// OP_0 <20-byte public key hash>
+export function p2wpkhScript(publicKeyHash: Uint8Array): Uint8Array {
+  return concatBytes(new Uint8Array([0x00, 0x14]), publicKeyHash)
+}
+
+export function p2shP2wpkhAddress(publicKeyHash: Uint8Array, network: Network = 'mainnet'): string {
+  const scriptHash = hash160(p2wpkhScript(publicKeyHash))
+  return encodeBase58Check(concatBytes(new Uint8Array([BASE58_VERSIONS[network].p2sh]), scriptHash))
+}
+
+export function p2wpkhAddress(publicKeyHash: Uint8Array, network: Network = 'mainnet'): string {
+  return encodeSegwitAddress(network, 0, publicKeyHash)
+}
+
+export function p2trAddress(publicKeyHex: string, network: Network = 'mainnet'): string {
+  return encodeSegwitAddress(network, 1, taprootOutputKey(publicKeyHex))
+}
+
+export function publicKeyHash(publicKeyHex: string): string {
+  return bytesToHex(hash160(hexToBytes(publicKeyHex)))
+}
+
+// Address sets
+
+export interface DerivedAddress {
+  type: AddressType
+  name: string
+  label: string
+  address?: string
+  unavailable?: string
+  note?: string
+}
+
+function entry(type: AddressType, fields: Partial<DerivedAddress>): DerivedAddress {
+  return { type, name: ADDRESS_TYPE_NAMES[type], label: ADDRESS_TYPE_LABELS[type], ...fields }
+}
+
+// All four standard address types for a public key; throws if the key is invalid
+export function addressesFromPublicKey(publicKeyHex: string, network: Network = 'mainnet'): DerivedAddress[] {
+  const validation = validatePublicKey(publicKeyHex)
+  if (!validation.valid) throw new Error(validation.error)
+
+  const hash = hash160(hexToBytes(publicKeyHex))
+  const compressed = publicKeyHex.length === 66
+  const segwitUnavailable = 'SegWit requires a compressed public key'
+  return [
+    entry('p2pkh', { address: p2pkhAddress(hash, network) }),
+    entry('p2sh-p2wpkh', compressed ? { address: p2shP2wpkhAddress(hash, network) } : { unavailable: segwitUnavailable }),
+    entry('p2wpkh', compressed ? { address: p2wpkhAddress(hash, network) } : { unavailable: segwitUnavailable }),
+    entry('p2tr', { address: p2trAddress(publicKeyHex, network) }),
+  ]
+}
+
+// Address types computable from a public key hash alone; throws if the hash is invalid
+export function addressesFromHash160(publicKeyHashHex: string, network: Network = 'mainnet'): DerivedAddress[] {
+  const validation = validateHash160(publicKeyHashHex)
+  if (!validation.valid) throw new Error(validation.error)
+
+  const hash = hexToBytes(publicKeyHashHex)
+  const segwitNote = 'Valid only if the hash is of a compressed public key'
+  return [
+    entry('p2pkh', { address: p2pkhAddress(hash, network) }),
+    entry('p2sh-p2wpkh', { address: p2shP2wpkhAddress(hash, network), note: segwitNote }),
+    entry('p2wpkh', { address: p2wpkhAddress(hash, network), note: segwitNote }),
+    entry('p2tr', { unavailable: 'Requires the public key; Taproot commits to the key itself, not its hash' }),
+  ]
+}
+
+export function validateHash160(hex: string): { valid: boolean; error?: string } {
+  if (!/^[0-9a-fA-F]*$/.test(hex)) return { valid: false, error: 'Only hexadecimal characters (0-9, a-f) are allowed' }
+  if (!isHex(hex, 20)) return { valid: false, error: `Must be 40 hex characters (20 bytes); got ${hex.length}` }
+  return { valid: true }
+}
+
+// Decoding and validation
+
+export type DecodedAddressType = AddressType | 'p2sh' | 'p2wsh' | 'witness-unknown'
+
+export interface AddressDecoding {
+  valid: boolean
+  error?: string
+  type?: DecodedAddressType
+  typeLabel?: string
+  network?: Network
+  encoding?: 'base58check' | 'bech32' | 'bech32m'
+  encodingLabel?: string
+  version?: string
+  witnessVersion?: number
+  payload?: string
+  payloadLabel?: string
+  checksum?: string
+}
+
+function decodeBase58Address(address: string): AddressDecoding {
+  if (!isBase58(address)) return { valid: false, error: 'Contains characters outside the Base58 alphabet' }
+  const bytes = decodeBase58(address)
+  if (bytes.length !== 25) return { valid: false, error: `Invalid length: decodes to ${bytes.length} bytes (expected 25)` }
+
+  const versionByte = bytes[0]
+  const parts: AddressDecoding = {
+    valid: false,
+    encoding: 'base58check',
+    encodingLabel: `Base58Check, version byte 0x${bytesToHex(bytes.slice(0, 1))}`,
+    version: bytesToHex(bytes.slice(0, 1)),
+    payload: bytesToHex(bytes.slice(1, 21)),
+    checksum: bytesToHex(bytes.slice(21)),
+  }
+  const expected = bytesToHex(doubleSha256(bytes.slice(0, 21)).slice(0, 4))
+  if (parts.checksum !== expected) return { ...parts, error: `Checksum mismatch: expected ${expected}` }
+
+  for (const network of Object.keys(BASE58_VERSIONS) as Network[]) {
+    if (versionByte === BASE58_VERSIONS[network].p2pkh) {
+      return { ...parts, valid: true, network, type: 'p2pkh', typeLabel: ADDRESS_TYPE_LABELS.p2pkh, payloadLabel: 'Public key hash' }
     }
+    if (versionByte === BASE58_VERSIONS[network].p2sh) {
+      return { ...parts, valid: true, network, type: 'p2sh', typeLabel: 'P2SH (Pay to Script Hash)', payloadLabel: 'Script hash' }
+    }
+  }
+  return { ...parts, error: `Unknown version byte 0x${parts.version}` }
+}
+
+function decodeSegwit(address: string): AddressDecoding {
+  try {
+    const { network, version, program, encoding } = decodeSegwitAddress(address)
+    const encodingLabel = `${encoding}, witness version ${version}`
+    const parts = { valid: true, network, encoding, encodingLabel, witnessVersion: version, payload: bytesToHex(program) }
+    if (version === 0 && program.length === 20) {
+      return { ...parts, type: 'p2wpkh', typeLabel: ADDRESS_TYPE_LABELS.p2wpkh, payloadLabel: 'Public key hash' }
+    }
+    if (version === 0) {
+      return { ...parts, type: 'p2wsh', typeLabel: 'P2WSH (Native SegWit script)', payloadLabel: 'Script hash' }
+    }
+    if (version === 1 && program.length === 32) {
+      return { ...parts, type: 'p2tr', typeLabel: ADDRESS_TYPE_LABELS.p2tr, payloadLabel: 'Taproot output key' }
+    }
+    return { ...parts, type: 'witness-unknown', typeLabel: `Witness v${version} (not yet defined)`, payloadLabel: 'Witness program' }
   } catch (error) {
-    return null
+    return { valid: false, error: (error as Error).message }
   }
 }
 
-export function generateAddressFromPrivateKey(privateKeyHex: string, addressType: string = 'p2pkh'): string {
-  const hash = privateKeyHex.slice(0, 40)
-  
-  switch (addressType) {
-    case 'p2pkh':
-      return '1' + hash.slice(0, 33)
-    case 'p2sh':
-      return '3' + hash.slice(0, 33)
-    case 'bech32':
-      return 'bc1q' + hash.slice(0, 32)
-    case 'taproot':
-      return 'bc1p' + hash.slice(0, 32)
-    default:
-      return '1' + hash.slice(0, 33)
-  }
+export function decodeAddress(address: string): AddressDecoding {
+  if (address.length === 0) return { valid: false, error: 'Empty input' }
+  const lower = address.toLowerCase()
+  if (lower.startsWith('bc1') || lower.startsWith('tb1')) return decodeSegwit(address)
+  return decodeBase58Address(address)
+}
+
+export function validateAddress(address: string): { valid: boolean; error?: string; typeLabel?: string; network?: Network } {
+  const { valid, error, typeLabel, network } = decodeAddress(address)
+  return valid ? { valid, typeLabel, network } : { valid, error }
 }

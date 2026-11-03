@@ -1,94 +1,83 @@
-import { sha256 } from '@/lib/crypto'
+// BIP-39 mnemonic seed phrases
+import * as scureBip39 from '@scure/bip39'
+import { wordlist } from '@scure/bip39/wordlists/english.js'
+import { pbkdf2Async } from '@noble/hashes/pbkdf2.js'
+import { sha512 } from '@noble/hashes/sha2.js'
+import { bytesToHex, utf8ToBytes } from './hash'
 
-// BIP39 functions (simplified for demo)
-const BIP39_WORDLIST = [
-  'abandon', 'ability', 'able', 'about', 'above', 'absent', 'absorb', 'abstract', 'absurd', 'abuse',
-  'access', 'accident', 'account', 'accuse', 'achieve', 'acid', 'acoustic', 'acquire', 'across', 'act',
-  'action', 'actor', 'actress', 'actual', 'adapt', 'add', 'addict', 'address', 'adjust', 'admit',
-  'adult', 'advance', 'advice', 'aerobic', 'affair', 'afford', 'afraid', 'again', 'age', 'agent',
-  'agree', 'ahead', 'aim', 'air', 'airport', 'aisle', 'alarm', 'album', 'alcohol', 'alert',
-  'alien', 'all', 'alley', 'allow', 'almost', 'alone', 'alpha', 'already', 'also', 'alter',
-  'always', 'amateur', 'amazing', 'among', 'amount', 'amused', 'analyst', 'anchor', 'ancient', 'anger',
-  'angle', 'angry', 'animal', 'ankle', 'announce', 'annual', 'another', 'answer', 'antenna', 'antique',
-  'anxiety', 'any', 'apart', 'apology', 'appear', 'apple', 'approve', 'april', 'arcade', 'arch',
-  'arctic', 'area', 'arena', 'argue', 'arm', 'armed', 'armor', 'army', 'around', 'arrange',
-  'arrest', 'arrive', 'arrow', 'art', 'artist', 'artwork', 'ask', 'aspect', 'assault', 'asset',
-  'assist', 'assume', 'asthma', 'athlete', 'atom', 'attack', 'attend', 'attitude', 'attract', 'auction'
-]
+export const WORDLIST = wordlist
+export const VALID_WORD_COUNTS = [12, 15, 18, 21, 24] as const
 
-export function generateMnemonic(strength: number = 128): string {
-  const entropyBytes = new Uint8Array(strength / 8)
-  crypto.getRandomValues(entropyBytes)
-  
-  let entropyBinary = ''
-  for (let i = 0; i < entropyBytes.length; i++) {
-    entropyBinary += entropyBytes[i].toString(2).padStart(8, '0')
-  }
-  
-  const checksumLength = strength / 32
-  const checksum = '0'.repeat(checksumLength)
-  
-  const totalBinary = entropyBinary + checksum
-  
-  const words: string[] = []
-  for (let i = 0; i < totalBinary.length; i += 11) {
-    const wordIndex = parseInt(totalBinary.slice(i, i + 11), 2) % BIP39_WORDLIST.length
-    words.push(BIP39_WORDLIST[wordIndex])
-  }
-  
-  return words.join(' ')
+// NFKD, lowercase, single spaces
+export function normalizeMnemonic(mnemonic: string): string {
+  return mnemonic.normalize('NFKD').toLowerCase().trim().split(/\s+/).filter(Boolean).join(' ')
+}
+
+export function strengthForWordCount(wordCount: number): number {
+  if (!(VALID_WORD_COUNTS as readonly number[]).includes(wordCount)) throw new Error(`Invalid word count ${wordCount}`)
+  return (wordCount / 3) * 32
+}
+
+export function generateMnemonic(wordCount: number = 12): string {
+  return scureBip39.generateMnemonic(wordlist, strengthForWordCount(wordCount))
 }
 
 export function validateMnemonic(mnemonic: string): boolean {
-  const words = mnemonic.trim().split(/\s+/)
-  const validWordCounts = [12, 15, 18, 21, 24]
-  
-  if (!validWordCounts.includes(words.length)) {
-    return false
-  }
-  
-  return words.every(word => BIP39_WORDLIST.includes(word.toLowerCase()))
-}
-
-export async function mnemonicToSeed(mnemonic: string, passphrase: string = ''): Promise<Uint8Array> {
-  const mnemonicBytes = new TextEncoder().encode(mnemonic)
-  const saltBytes = new TextEncoder().encode('mnemonic' + passphrase)
-  
-  const combinedBytes = new Uint8Array(mnemonicBytes.length + saltBytes.length)
-  combinedBytes.set(mnemonicBytes)
-  combinedBytes.set(saltBytes, mnemonicBytes.length)
-  
-  return await sha256(combinedBytes)
+  return scureBip39.validateMnemonic(normalizeMnemonic(mnemonic), wordlist)
 }
 
 export function mnemonicToEntropy(mnemonic: string): string {
-  const words = mnemonic.trim().split(/\s+/)
-  
-  let binaryString = ''
-  for (const word of words) {
-    const index = BIP39_WORDLIST.indexOf(word.toLowerCase())
-    if (index === -1) return ''
-    binaryString += index.toString(2).padStart(11, '0')
-  }
-  
-  const entropyLength = (words.length * 11 - words.length / 3) 
-  const entropyBinary = binaryString.slice(0, Math.floor(entropyLength))
-  
-  let hex = ''
-  for (let i = 0; i < entropyBinary.length; i += 8) {
-    const byte = parseInt(entropyBinary.slice(i, i + 8), 2)
-    hex += byte.toString(16).padStart(2, '0')
-  }
-  
-  return hex
+  return bytesToHex(scureBip39.mnemonicToEntropy(normalizeMnemonic(mnemonic), wordlist))
 }
 
-export async function derivePrivateKey(seed: Uint8Array, path: string): Promise<string> {
-  const pathBytes = new TextEncoder().encode(path)
-  const combinedBytes = new Uint8Array(seed.length + pathBytes.length)
-  combinedBytes.set(seed)
-  combinedBytes.set(pathBytes, seed.length)
-  
-  const hash = await sha256(combinedBytes)
-  return Array.from(hash).map(b => b.toString(16).padStart(2, '0')).join('')
+// PBKDF2-HMAC-SHA512, 2048 iterations, salt "mnemonic" + passphrase. Any text is accepted, as in BIP-39.
+export async function mnemonicToSeed(mnemonic: string, passphrase: string = ''): Promise<Uint8Array> {
+  const password = utf8ToBytes(normalizeMnemonic(mnemonic))
+  const salt = utf8ToBytes('mnemonic' + passphrase.normalize('NFKD'))
+  return pbkdf2Async(sha512, password, salt, { c: 2048, dkLen: 64 })
+}
+
+export interface MnemonicAnalysis {
+  valid: boolean
+  error?: string
+  wordCount: number
+  unknownWords: string[]
+  entropyBits?: number
+  checksumBits?: number
+  entropy?: string
+  securityLevel?: string
+}
+
+const SECURITY_LEVELS: Record<number, string> = {
+  12: 'Standard (128-bit)',
+  15: 'Medium (160-bit)',
+  18: 'High (192-bit)',
+  21: 'Very high (224-bit)',
+  24: 'Maximum (256-bit)',
+}
+
+export function analyzeMnemonic(mnemonic: string): MnemonicAnalysis {
+  const normalized = normalizeMnemonic(mnemonic)
+  const words = normalized ? normalized.split(' ') : []
+  const wordCount = words.length
+  const unknownWords = words.filter((word) => !wordlist.includes(word))
+
+  if (wordCount === 0) return { valid: false, error: 'Empty input', wordCount, unknownWords }
+
+  const validCount = (VALID_WORD_COUNTS as readonly number[]).includes(wordCount)
+  const totalBits = wordCount * 11
+  const counts = validCount
+    ? { entropyBits: (totalBits * 32) / 33, checksumBits: totalBits / 33, securityLevel: SECURITY_LEVELS[wordCount] }
+    : {}
+
+  if (!validCount) {
+    return { valid: false, error: `Invalid word count: ${wordCount}. Must be 12, 15, 18, 21, or 24 words.`, wordCount, unknownWords }
+  }
+  if (unknownWords.length > 0) {
+    return { valid: false, error: `Not in the BIP-39 English wordlist: ${unknownWords.join(', ')}`, wordCount, unknownWords, ...counts }
+  }
+  if (!scureBip39.validateMnemonic(normalized, wordlist)) {
+    return { valid: false, error: 'Checksum mismatch: the last word does not match the entropy', wordCount, unknownWords, ...counts }
+  }
+  return { valid: true, wordCount, unknownWords, entropy: mnemonicToEntropy(normalized), ...counts }
 }

@@ -1,6 +1,5 @@
-import { Component, ReactNode } from 'react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Warning } from '@phosphor-icons/react'
+import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Alert, AlertTitle, Box } from '@mui/material'
 
 interface Props {
   children: ReactNode
@@ -8,51 +7,31 @@ interface Props {
 }
 
 interface State {
-  hasError: boolean
   error?: Error
 }
 
+// Isolates a page so an unexpected error does not take down the other tabs
 export class BitcoinErrorBoundary extends Component<Props, State> {
-  constructor(props: Props) {
-    super(props)
-    this.state = { hasError: false }
-  }
+  state: State = {}
 
   static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error }
+    return { error }
   }
 
-  componentDidCatch(error: Error, errorInfo: any) {
-    console.error('Bitcoin component error:', error, errorInfo)
+  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    console.error('Page error:', error, errorInfo.componentStack)
   }
 
   render() {
-    if (this.state.hasError) {
-      return (
-        <Card className="border-destructive/50">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-destructive">
-              <Warning size={20} />
-              {this.props.fallbackTitle || 'Component Error'}
-            </CardTitle>
-            <CardDescription>
-              This component encountered an error and cannot be displayed.
-              {this.state.error?.message && (
-                <div className="mt-2 font-mono text-xs bg-muted p-2 rounded">
-                  {this.state.error.message}
-                </div>
-              )}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <p className="text-sm text-muted-foreground">
-              This may be due to a browser compatibility issue. Please try refreshing the page.
-            </p>
-          </CardContent>
-        </Card>
-      )
-    }
-
-    return this.props.children
+    if (!this.state.error) return this.props.children
+    return (
+      <Alert severity="error" variant="outlined">
+        <AlertTitle>{this.props.fallbackTitle ?? 'Component Error'}</AlertTitle>
+        This section encountered an error and cannot be displayed. Switch tabs or reload the page to try again.
+        <Box component="pre" sx={{ mt: 1, mb: 0, fontFamily: 'var(--font-mono)', fontSize: '0.75rem', whiteSpace: 'pre-wrap' }}>
+          {this.state.error.message}
+        </Box>
+      </Alert>
+    )
   }
 }

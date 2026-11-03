@@ -1,49 +1,28 @@
-import bs58 from 'bs58';
+// Base58 and Base58Check encoding
+import { base58, createBase58check } from '@scure/base'
+import { sha256 } from '@noble/hashes/sha2.js'
 
-// Base58 Encoding/Decoding
+export const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 
-export const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const base58check = createBase58check(sha256)
 
-export function decodeBase58(input: string): Uint8Array {
-  return bs58.decode(input);
+export function isBase58(value: string): boolean {
+  return /^[1-9A-HJ-NP-Za-km-z]+$/.test(value)
 }
 
 export function encodeBase58(bytes: Uint8Array): string {
-  return bs58.encode(bytes);
+  return base58.encode(bytes)
 }
 
-export function decodeBase58Check(input: string): Uint8Array {
-  const decoded = decodeBase58(input);
-  const payload = decoded.slice(0, -4);
-  const checksum = decoded.slice(-4);
-  
-  const hash1 = crypto.subtle.digestSync('SHA-256', payload);
-  const hash2 = crypto.subtle.digestSync('SHA-256', hash1);
-  const expectedChecksum = new Uint8Array(hash2.slice(0, 4));
-  
-  if (!arraysEqual(checksum, expectedChecksum)) {
-    throw new Error('Invalid checksum');
-  }
-  
-  return payload;
+export function decodeBase58(value: string): Uint8Array {
+  return base58.decode(value)
 }
 
 export function encodeBase58Check(payload: Uint8Array): string {
-  const hash1 = crypto.subtle.digestSync('SHA-256', payload);
-  const hash2 = crypto.subtle.digestSync('SHA-256', hash1);
-  const checksum = new Uint8Array(hash2.slice(0, 4));
-  
-  const combined = new Uint8Array(payload.length + 4);
-  combined.set(payload);
-  combined.set(checksum, payload.length);
-  
-  return encodeBase58(combined);
+  return base58check.encode(payload)
 }
 
-function arraysEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
+// Returns the payload; throws if the checksum is wrong
+export function decodeBase58Check(value: string): Uint8Array {
+  return base58check.decode(value)
 }

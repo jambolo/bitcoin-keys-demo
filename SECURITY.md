@@ -1,31 +1,19 @@
-Thanks for helping make GitHub safe for everyone.
+# Security Policy
 
-# Security
+## Scope
 
-GitHub takes the security of our software products and services seriously, including all of the open source code repositories managed through our GitHub organizations, such as [GitHub](https://github.com/GitHub).
+Bitcoin Keys Demo is an educational tool. Every key, seed phrase, and address it generates or displays should be treated as compromised. Never use them to hold funds, and never enter keys or seed phrases that control real funds.
 
-Even though [open source repositories are outside of the scope of our bug bounty program](https://bounty.github.com/index.html#scope) and therefore not eligible for bounty rewards, we will ensure that your finding gets passed along to the appropriate maintainers for remediation. 
+All computation runs in the browser. The app makes no network requests; inputs are stored only in the browser's `localStorage`.
 
-## Reporting Security Issues
+## Reporting a Vulnerability
 
-If you believe you have found a security vulnerability in any GitHub-owned repository, please report it to us through coordinated disclosure.
+Please report vulnerabilities privately through GitHub's [private vulnerability reporting](https://github.com/jambolo/bitcoin-keys-demo/security/advisories/new) rather than in a public issue.
 
-**Please do not report security vulnerabilities through public GitHub issues, discussions, or pull requests.**
+Include:
 
-Instead, please send an email to opensource-security[@]github.com.
+- A description of the issue and its impact
+- Steps to reproduce, or a proof of concept
+- The affected files or components, if known
 
-Please include as much of the information listed below as you can to help us better understand and resolve the issue:
-
-  * The type of issue (e.g., buffer overflow, SQL injection, or cross-site scripting)
-  * Full paths of source file(s) related to the manifestation of the issue
-  * The location of the affected source code (tag/branch/commit or direct URL)
-  * Any special configuration required to reproduce the issue
-  * Step-by-step instructions to reproduce the issue
-  * Proof-of-concept or exploit code (if possible)
-  * Impact of the issue, including how an attacker might exploit the issue
-
-This information will help us triage your report more quickly.
-
-## Policy
-
-See [GitHub's Safe Harbor Policy](https://docs.github.com/en/site-policy/security-policies/github-bug-bounty-program-legal-safe-harbor#1-safe-harbor-terms)
+Incorrect cryptographic output (a key, address, or encoding that does not match the relevant BIP or standard) is also welcome as a security report or as an ordinary issue.

@@ -4,7 +4,6 @@ type ButtonVariant = 'default' | 'destructive' | 'outline' | 'secondary' | 'ghos
 type ButtonSize = 'default' | 'sm' | 'lg' | 'icon'
 
 type Props = Omit<MuiButtonProps, 'variant' | 'size'> & {
-  asChild?: boolean
   variant?: ButtonVariant
   size?: ButtonSize
 }
@@ -24,7 +23,7 @@ const sizeMap: Record<Exclude<ButtonSize, 'icon'>, MuiButtonProps['size']> = {
   lg: 'large',
 }
 
-function Button({ variant = 'default', size = 'default', asChild, sx, children, ...props }: Props) {
+function Button({ variant = 'default', size = 'default', sx, children, ...props }: Props) {
   if (size === 'icon') {
     return (
       <IconButton

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { useEffect, useState } from 'react'
+import { Box, Typography } from '@mui/material'
 import QRCode from 'qrcode'
+import { Card, CardContent } from '@/components/ui/card'
 
 interface QRCodeDisplayProps {
   value: string
@@ -9,48 +10,51 @@ interface QRCodeDisplayProps {
 }
 
 export function QRCodeDisplay({ value, title, size = 120 }: QRCodeDisplayProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [svg, setSvg] = useState<{ value: string; markup: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (value && canvasRef.current) {
-      const canvas = canvasRef.current
-      setError(null)
-      
-      QRCode.toCanvas(canvas, value, {
-        width: size,
-        margin: 1,
-        color: {
-          dark: '#000000',
-          light: '#ffffff'
-        },
-        errorCorrectionLevel: 'M'
-      }).catch((error) => {
-        console.error('QR Code generation failed:', error)
-        setError(`Failed to generate QR code: ${error.message}`)
+    if (!value) return
+    let cancelled = false
+    QRCode.toString(value, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' })
+      .then((markup) => {
+        if (!cancelled) {
+          setSvg({ value, markup })
+          setError(null)
+        }
       })
+      .catch((e: unknown) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+      })
+    return () => {
+      cancelled = true
     }
-  }, [value, size])
+  }, [value])
 
-  if (!value) {
-    return null
-  }
+  if (!value) return null
 
+  const current = svg?.value === value ? svg.markup : null
   return (
-    <Card className="w-fit">
-      <CardHeader className="pb-2">
-        <CardTitle className="text-sm text-center">{title}</CardTitle>
-      </CardHeader>
-      <CardContent className="pt-0 flex justify-center">
+    <Card variant="outlined" sx={{ width: 'fit-content', flexShrink: 0 }}>
+      <CardContent sx={{ p: 1, '&:last-child': { pb: 1 } }}>
+        <Typography variant="caption" component="div" sx={{ textAlign: 'center', mb: 0.5, fontWeight: 500 }}>
+          {title}
+        </Typography>
         {error ? (
-          <div className="text-xs text-destructive p-2 border border-destructive rounded bg-destructive/5">
-            {error}
-          </div>
+          <Typography variant="caption" color="error" sx={{ display: 'block', maxWidth: size }}>
+            QR code unavailable: {error}
+          </Typography>
         ) : (
-          <canvas 
-            ref={canvasRef}
-            className="border border-border rounded"
-          />
+          <Box sx={{ width: size, height: size }}>
+            {current && (
+              <img
+                src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(current)}`}
+                alt={`QR code: ${title}`}
+                width={size}
+                height={size}
+              />
+            )}
+          </Box>
         )}
       </CardContent>
     </Card>

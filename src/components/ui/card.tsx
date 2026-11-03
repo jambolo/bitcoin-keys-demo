@@ -1,10 +1,12 @@
-import { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import {
   Box,
   Card as MuiCard,
   CardActions,
   CardContent as MuiCardContent,
   Typography,
+  type SxProps,
+  type Theme,
 } from '@mui/material'
 
 function Card({ children, ...props }: ComponentProps<typeof MuiCard>) {
@@ -23,9 +25,9 @@ function CardHeader({ children, ...props }: ComponentProps<typeof Box>) {
   )
 }
 
-function CardTitle({ children, ...props }: ComponentProps<typeof Typography>) {
+function CardTitle({ children, sx }: { children: ReactNode; sx?: SxProps<Theme> }) {
   return (
-    <Typography {...props} variant="h6" component="h3" sx={{ fontWeight: 600, ...(props.sx as object) }}>
+    <Typography variant="h6" component="h3" sx={{ fontWeight: 600, ...(sx as object) }}>
       {children}
     </Typography>
   )

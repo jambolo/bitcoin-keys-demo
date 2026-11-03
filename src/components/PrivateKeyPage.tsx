@@ -1,165 +1,57 @@
-import { useState, useEffect } from 'react'
-import { Box, Stack, Typography, Alert } from '@mui/material'
-import { usePersistentKV } from '@/hooks/usePersistentKV'
+import { Box, Stack, Typography } from '@mui/material'
+import { ArrowRight, Shuffle } from '@phosphor-icons/react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
-import { Copy, Shuffle, ArrowRight } from '@phosphor-icons/react'
-import {
-  generateRandomPrivateKey,
-  encodeWif,
-  decodeWif,
-  validateWif,
-  generateWifSteps,
-  isValidHex
-} from '@/lib/keys'
+import { CodeValue, FieldCaption } from '@/components/CodeValue'
 import { QRCodeDisplay } from '@/components/QRCodeDisplay'
+import { usePageState } from '@/hooks/usePageState'
+import { generateRandomPrivateKey, type WifSteps } from '@/lib/keys'
+import {
+  editDecodeInput,
+  editHex,
+  editValidationInput,
+  INITIAL_PRIVATE_KEY_STATE,
+  privateKeyView,
+  syncPrivateKey,
+} from '@/state/privateKey'
+
+const monoInput = { '& input': { fontFamily: 'var(--font-mono)', fontSize: '0.875rem' } }
+
+function WifProcess({ title, steps, testId }: { title: string; steps: WifSteps; testId: string }) {
+  const flag = steps.compressionFlag ? ' & Compression Flag (01)' : ''
+  return (
+    <Stack spacing={2} sx={{ flex: 1, minWidth: 0 }}>
+      <Typography variant="h6">{title} WIF Process</Typography>
+      <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
+        <CodeValue label={`Step 1: Add Version Byte (80)${flag}`} value={steps.extendedKey} />
+        <CodeValue label="Step 2: Double SHA-256 Hash" value={steps.secondSha256} caption={`First SHA-256: ${steps.firstSha256}`} />
+      </Stack>
+      <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
+        <CodeValue label="Step 3: Checksum (First 4 Bytes of Step 2)" value={steps.checksum} />
+        <CodeValue label="Step 4: Append Checksum to Step 1" value={steps.extendedKeyWithChecksum} />
+      </Stack>
+      <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start' }}>
+        <CodeValue label={`Final: Base58 Encoded WIF (${title})`} value={steps.wif} copyable highlight testId={testId} />
+        <QRCodeDisplay value={steps.wif} title={`${title} WIF`} size={100} />
+      </Stack>
+    </Stack>
+  )
+}
 
 export function PrivateKeyPage() {
-  // Persistent inputs using local storage
-  const [privateKeyHex, setPrivateKeyHex] = usePersistentKV('private-key-hex', '')
-  const [wifInput, setWifInput] = usePersistentKV('private-key-wif-input', '')
-  const [validationInput, setValidationInput] = usePersistentKV('private-key-validation-input', '')
-
-  // Shared state for compressed WIF to be used by Public Key page
-  const [sharedCompressedWif, setSharedCompressedWif] = usePersistentKV('shared-compressed-wif', '')
-
-  // Encoding section
-  const [compressedWif, setCompressedWif] = useState('')
-  const [uncompressedWif, setUncompressedWif] = useState('')
-  const [compressedSteps, setCompressedSteps] = useState<any>(null)
-  const [uncompressedSteps, setUncompressedSteps] = useState<any>(null)
-
-  // Decoding section
-  const [decodedData, setDecodedData] = useState<any>(null)
-
-  // Validation section
-  const [validation, setValidation] = useState<{ valid: boolean; error?: string }>({ valid: false })
-
-  // Sync with shared compressed WIF from other pages (only if it represents a different private key)
-  useEffect(() => {
-    const syncWithShared = async () => {
-      if (sharedCompressedWif && privateKeyHex) {
-        // Check if the shared WIF corresponds to the current private key
-        const currentCompressed = await encodeWif(privateKeyHex, true)
-        if (currentCompressed !== sharedCompressedWif) {
-          // Different keys, sync from shared state
-          const decoded = await decodeWif(sharedCompressedWif)
-          if (decoded) {
-            setPrivateKeyHex(decoded.privateKeyHex)
-          }
-        }
-      } else if (sharedCompressedWif && !privateKeyHex) {
-        // No current private key, sync from shared state
-        const decoded = await decodeWif(sharedCompressedWif)
-        if (decoded) {
-          setPrivateKeyHex(decoded.privateKeyHex)
-        }
-      }
-    }
-
-    syncWithShared()
-  }, [sharedCompressedWif, privateKeyHex, setPrivateKeyHex])
-
-  // Initialize with random private key only on first ever load when no keys exist
-  useEffect(() => {
-    const initializeRandomKey = async () => {
-      if (!privateKeyHex && !sharedCompressedWif) {
-        const randomWif = await generateRandomPrivateKey()
-        const decoded = await decodeWif(randomWif)
-        if (decoded) {
-          setPrivateKeyHex(decoded.privateKeyHex)
-        }
-      }
-    }
-
-    initializeRandomKey()
-  }, [privateKeyHex, sharedCompressedWif, setPrivateKeyHex])
-
-  // Handle private key hex input
-  useEffect(() => {
-    const updateWif = async () => {
-      if (privateKeyHex && isValidHex(privateKeyHex, 64)) {
-        const compressed = await encodeWif(privateKeyHex, true)
-        const uncompressed = await encodeWif(privateKeyHex, false)
-        const cSteps = await generateWifSteps(privateKeyHex, true)
-        const uSteps = await generateWifSteps(privateKeyHex, false)
-
-        setCompressedWif(compressed || '')
-        setUncompressedWif(uncompressed || '')
-        setCompressedSteps(cSteps)
-        setUncompressedSteps(uSteps)
-
-        // Update shared compressed WIF for Public Key page (only if different)
-        if (compressed && compressed !== sharedCompressedWif) {
-          setSharedCompressedWif(compressed)
-        }
-        setWifInput(compressed || '')
-        setValidationInput(compressed || '')
-      } else {
-        setCompressedWif('')
-        setUncompressedWif('')
-        setCompressedSteps(null)
-        setUncompressedSteps(null)
-        // Clear WIF inputs when private key is invalid
-        setWifInput('')
-        setValidationInput('')
-        // Don't clear shared state here to preserve cross-page functionality
-      }
-    }
-
-    updateWif()
-  }, [privateKeyHex])
-
-  // Handle WIF input
-  useEffect(() => {
-    const processWif = async () => {
-      if (wifInput) {
-        const decoded = await decodeWif(wifInput)
-        setDecodedData(decoded)
-      } else {
-        setDecodedData(null)
-      }
-    }
-
-    processWif()
-  }, [wifInput])
-
-  // Handle validation input
-  useEffect(() => {
-    const validateInput = async () => {
-      if (validationInput) {
-        const result = await validateWif(validationInput)
-        setValidation(result)
-      } else {
-        setValidation({ valid: false })
-      }
-    }
-
-    validateInput()
-  }, [validationInput])
-
-  const generateRandom = async () => {
-    const randomWif = await generateRandomPrivateKey()
-    const decoded = await decodeWif(randomWif)
-    if (decoded) {
-      setPrivateKeyHex(decoded.privateKeyHex)
-    }
-  }
-
-  const copyToClipboard = (text: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).catch(console.error)
-    }
-  }
+  const [state, update] = usePageState('v2:private-key-page', INITIAL_PRIVATE_KEY_STATE, syncPrivateKey)
+  const view = privateKeyView(state)
 
   return (
     <Stack spacing={4}>
       <Box sx={{ textAlign: 'center' }}>
-        <Typography variant="h4" sx={{ fontWeight: 700, mb: 1 }}>Private Key</Typography>
+        <Typography variant="h4" component="h2" sx={{ fontWeight: 700, mb: 1 }}>
+          Private Key
+        </Typography>
         <Typography color="text.secondary">
           Demonstrates Bitcoin private key encoding, decoding, and validation using WIF format.
         </Typography>
@@ -172,155 +64,42 @@ export function PrivateKeyPage() {
             <ArrowRight />
             WIF Encoding
           </CardTitle>
-          <CardDescription>
-            Convert a private key from hexadecimal format to Wallet Import Format (WIF)
-          </CardDescription>
+          <CardDescription>Convert a private key from hexadecimal format to Wallet Import Format (WIF)</CardDescription>
         </CardHeader>
         <CardContent>
           <Stack spacing={3}>
             <Box sx={{ maxWidth: { md: '50%' } }}>
               <Stack spacing={1}>
                 <Label htmlFor="private-key-hex">Private Key (Hex)</Label>
-                <Stack direction="row" spacing={1}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
                   <Input
                     id="private-key-hex"
-                    value={privateKeyHex}
-                    onChange={(e) => setPrivateKeyHex(e.target.value)}
+                    value={state.hex}
+                    onChange={(e) => update(editHex(state, e.target.value))}
                     placeholder="64 character hexadecimal private key"
-                    sx={{ '& input': { fontFamily: 'monospace', fontSize: '0.875rem' } }}
+                    error={!!view.hexError}
+                    helperText={view.hexError}
+                    sx={monoInput}
                   />
-                  <Button variant="outline" size="icon" onClick={generateRandom} title="Generate Random">
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    onClick={() => update(editHex(state, generateRandomPrivateKey()))}
+                    title="Generate Random"
+                    aria-label="Generate random private key"
+                  >
                     <Shuffle size={16} />
                   </Button>
                 </Stack>
               </Stack>
             </Box>
 
-            {privateKeyHex && isValidHex(privateKeyHex, 64) && (
+            {view.encoding && (
               <Stack spacing={3}>
                 <Separator />
                 <Stack direction={{ xs: 'column', xl: 'row' }} spacing={4}>
-                  {/* Compressed WIF */}
-                  <Stack spacing={2} sx={{ flex: 1 }}>
-                    <Typography variant="h6">Compressed WIF Process</Typography>
-                    {compressedSteps && (
-                      <Stack spacing={2}>
-                        <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Step 1: Add Prefix &amp; Compression Flag
-                            </Typography>
-                            <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>
-                              {compressedSteps.step1}
-                            </Box>
-                          </Stack>
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Step 2: Double SHA256 Hash
-                            </Typography>
-                            <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>
-                              {compressedSteps.step2}
-                            </Box>
-                          </Stack>
-                        </Stack>
-                        <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Step 3: Checksum (First 4 bytes)
-                            </Typography>
-                            <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>
-                              {compressedSteps.step3}
-                            </Box>
-                          </Stack>
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Step 4: Add Checksum
-                            </Typography>
-                            <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>
-                              {compressedSteps.step4}
-                            </Box>
-                          </Stack>
-                        </Stack>
-                        <Stack direction="row" spacing={2} alignItems="flex-start">
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Final: Base58 Encoded WIF (Compressed)
-                            </Typography>
-                            <Stack direction="row" spacing={1}>
-                              <Box component="code" sx={{ flex: 1, p: 1.5, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.875rem', wordBreak: 'break-all', border: '1px solid', borderColor: 'primary.light' }}>
-                                {compressedWif}
-                              </Box>
-                              <Button variant="outline" size="icon" onClick={() => copyToClipboard(compressedWif)} title="Copy">
-                                <Copy size={16} />
-                              </Button>
-                            </Stack>
-                          </Stack>
-                          <QRCodeDisplay value={compressedWif} title="Compressed WIF" size={100} />
-                        </Stack>
-                      </Stack>
-                    )}
-                  </Stack>
-
-                  {/* Uncompressed WIF */}
-                  <Stack spacing={2} sx={{ flex: 1 }}>
-                    <Typography variant="h6">Uncompressed WIF Process</Typography>
-                    {uncompressedSteps && (
-                      <Stack spacing={2}>
-                        <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Step 1: Add Prefix
-                            </Typography>
-                            <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>
-                              {uncompressedSteps.step1}
-                            </Box>
-                          </Stack>
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Step 2: Double SHA256 Hash
-                            </Typography>
-                            <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>
-                              {uncompressedSteps.step2}
-                            </Box>
-                          </Stack>
-                        </Stack>
-                        <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2}>
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Step 3: Checksum (First 4 bytes)
-                            </Typography>
-                            <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>
-                              {uncompressedSteps.step3}
-                            </Box>
-                          </Stack>
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Step 4: Add Checksum
-                            </Typography>
-                            <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem', wordBreak: 'break-all' }}>
-                              {uncompressedSteps.step4}
-                            </Box>
-                          </Stack>
-                        </Stack>
-                        <Stack direction="row" spacing={2} alignItems="flex-start">
-                          <Stack spacing={0.5} sx={{ flex: 1 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                              Final: Base58 Encoded WIF (Uncompressed)
-                            </Typography>
-                            <Stack direction="row" spacing={1}>
-                              <Box component="code" sx={{ flex: 1, p: 1.5, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.875rem', wordBreak: 'break-all', border: '1px solid', borderColor: 'primary.light' }}>
-                                {uncompressedWif}
-                              </Box>
-                              <Button variant="outline" size="icon" onClick={() => copyToClipboard(uncompressedWif)} title="Copy">
-                                <Copy size={16} />
-                              </Button>
-                            </Stack>
-                          </Stack>
-                          <QRCodeDisplay value={uncompressedWif} title="Uncompressed WIF" size={100} />
-                        </Stack>
-                      </Stack>
-                    )}
-                  </Stack>
+                  <WifProcess title="Compressed" steps={view.encoding.compressed} testId="wif-compressed" />
+                  <WifProcess title="Uncompressed" steps={view.encoding.uncompressed} testId="wif-uncompressed" />
                 </Stack>
               </Stack>
             )}
@@ -343,40 +122,43 @@ export function PrivateKeyPage() {
               <Label htmlFor="wif-input">WIF Private Key</Label>
               <Input
                 id="wif-input"
-                value={wifInput}
-                onChange={(e) => setWifInput(e.target.value)}
+                value={state.decodeInput.value}
+                onChange={(e) => update(editDecodeInput(state, e.target.value))}
                 placeholder="Enter WIF format private key"
-                sx={{ '& input': { fontFamily: 'monospace', fontSize: '0.875rem' } }}
+                error={view.decoding && !view.decoding.valid}
+                helperText={view.decoding?.error}
+                sx={monoInput}
               />
             </Stack>
 
-            {decodedData && (
+            {view.decoding?.privateKeyHex !== undefined && (
               <Stack spacing={2}>
                 <Separator />
-                <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ flexWrap: 'wrap' }}>
+                <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                  <Box sx={{ flex: '1 1 40%' }}>
+                    <CodeValue label="Version Byte" value={`0x${view.decoding.version}`} />
+                  </Box>
+                  <Box sx={{ flex: '1 1 40%' }}>
+                    <CodeValue label="Private Key (Hex)" value={view.decoding.privateKeyHex} copyable testId="decoded-private-key" />
+                  </Box>
                   <Stack spacing={0.5} sx={{ flex: '1 1 40%' }}>
-                    <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>Prefix</Typography>
-                    <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace' }}>0x80</Box>
-                  </Stack>
-                  <Stack spacing={0.5} sx={{ flex: '1 1 40%' }}>
-                    <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>Private Key (Hex)</Typography>
-                    <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', wordBreak: 'break-all' }}>
-                      {decodedData.privateKeyHex}
-                    </Box>
-                  </Stack>
-                  <Stack spacing={0.5} sx={{ flex: '1 1 40%' }}>
-                    <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>Compression Flag</Typography>
+                    <FieldCaption>Compression Flag</FieldCaption>
                     <Box>
-                      <Badge variant={decodedData.compressed ? 'default' : 'secondary'}>
-                        {decodedData.compressed ? 'Compressed' : 'Uncompressed'}
+                      <Badge variant={view.decoding.compressed ? 'default' : 'secondary'}>
+                        {view.decoding.compressed ? `Compressed (0x${view.decoding.compressionFlag})` : 'Uncompressed (none)'}
                       </Badge>
                     </Box>
                   </Stack>
                   <Stack spacing={0.5} sx={{ flex: '1 1 40%' }}>
-                    <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>Checksum</Typography>
-                    <Box component="code" sx={{ display: 'block', p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace' }}>
-                      {decodedData.checksum}
-                    </Box>
+                    <FieldCaption>Checksum</FieldCaption>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                      <Box component="code" sx={{ p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'var(--font-mono)', fontSize: '0.75rem' }}>
+                        {view.decoding.checksum}
+                      </Box>
+                      <Badge variant={view.decoding.checksumValid ? 'success' : 'destructive'}>
+                        {view.decoding.checksumValid ? 'Checksum valid' : 'Checksum invalid'}
+                      </Badge>
+                    </Stack>
                   </Stack>
                 </Stack>
               </Stack>
@@ -400,25 +182,21 @@ export function PrivateKeyPage() {
               <Label htmlFor="validation-input">String to Validate</Label>
               <Input
                 id="validation-input"
-                value={validationInput}
-                onChange={(e) => setValidationInput(e.target.value)}
+                value={state.validationInput.value}
+                onChange={(e) => update(editValidationInput(state, e.target.value))}
                 placeholder="Enter any string to validate as WIF"
-                sx={{ '& input': { fontFamily: 'monospace', fontSize: '0.875rem' } }}
+                sx={monoInput}
               />
             </Stack>
 
-            {validationInput && (
+            {view.validation && (
               <Stack spacing={1}>
-                <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>
-                  Validation Result
-                </Typography>
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <Badge variant={validation.valid ? 'default' : 'destructive'}>
-                    {validation.valid ? 'Valid' : 'Invalid'}
-                  </Badge>
-                  {validation.error && (
+                <FieldCaption>Validation Result</FieldCaption>
+                <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                  <Badge variant={view.validation.valid ? 'success' : 'destructive'}>{view.validation.valid ? 'Valid' : 'Invalid'}</Badge>
+                  {view.validation.error && (
                     <Typography variant="body2" color="error.main" component="span">
-                      {validation.error}
+                      {view.validation.error}
                     </Typography>
                   )}
                 </Stack>

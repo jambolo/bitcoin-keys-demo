@@ -1,292 +1,230 @@
-import { describe, it, expect } from 'vitest'
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
 import {
-  generateRandomPrivateKey,
-  encodeWif,
+  compressPublicKey,
+  CURVE_ORDER,
   decodeWif,
-  validateWif,
-  generateWifSteps,
-  privateKeyFromWif,
-  privateKeyFromHex,
+  derivePublicKey,
+  describePublicKey,
+  encodeWif,
+  generateRandomPrivateKey,
+  validatePrivateKeyHex,
   validatePublicKey,
-  isValidHex
+  validateWif,
+  wifSteps,
 } from './keys'
+import { encodeBase58Check } from './base58'
+import { concatBytes, hexToBytes } from './hash'
 
-describe('Hex Validation', () => {
-  it('should validate correct hex strings', () => {
-    expect(isValidHex('00')).toBe(true)
-    expect(isValidHex('ff')).toBe(true)
-    expect(isValidHex('0123456789abcdef')).toBe(true)
-    expect(isValidHex('0123456789ABCDEF')).toBe(true)
+// Bitcoin wiki "Wallet import format" example
+const WIKI_KEY = '0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d'
+const WIKI_WIF = '5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ'
+
+// BIP-84 first receiving key
+const BIP84_WIF = 'KyZpNDKnfs94vbrwhJneDi77V6jF64PWPF8x5cdJb8ifgg2DUc9d'
+const BIP84_PUBKEY = '0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c'
+
+const KEY_ONE = '0000000000000000000000000000000000000000000000000000000000000001'
+const G_COMPRESSED = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
+const G_UNCOMPRESSED =
+  '0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8'
+
+const N_HEX = CURVE_ORDER.toString(16)
+const N_MINUS_ONE_HEX = (CURVE_ORDER - 1n).toString(16)
+
+describe('validatePrivateKeyHex', () => {
+  it('accepts keys from 1 to n − 1', () => {
+    expect(validatePrivateKeyHex(KEY_ONE).valid).toBe(true)
+    expect(validatePrivateKeyHex(N_MINUS_ONE_HEX).valid).toBe(true)
+    expect(validatePrivateKeyHex(WIKI_KEY.toUpperCase()).valid).toBe(true)
   })
 
-  it('should reject invalid hex strings', () => {
-    expect(isValidHex('')).toBe(false)
-    expect(isValidHex('g')).toBe(false)
-    expect(isValidHex('0x00')).toBe(false)
-    expect(isValidHex('zz')).toBe(false)
-    expect(isValidHex('hello')).toBe(false)
+  it('rejects zero and n', () => {
+    expect(validatePrivateKeyHex('0'.repeat(64))).toEqual({ valid: false, error: expect.stringContaining('Out of range') })
+    expect(validatePrivateKeyHex(N_HEX)).toEqual({ valid: false, error: expect.stringContaining('Out of range') })
   })
 
-  it('should validate hex with expected length', () => {
-    expect(isValidHex('00', 2)).toBe(true)
-    expect(isValidHex('0000', 4)).toBe(true)
-    expect(isValidHex('00', 4)).toBe(false)
-    expect(isValidHex('0000', 2)).toBe(false)
-  })
-})
-
-describe('WIF Encoding and Decoding', () => {
-  // Test vectors from Bitcoin Core
-  const testVectors = [
-    {
-      privateKeyHex: '0000000000000000000000000000000000000000000000000000000000000001',
-      wifUncompressed: '5HpHagT65TZzG1PH3CSu63k8DbpvD8s5ip4nEB3kEsreAnchuDf',
-      wifCompressed: 'KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn',
-      compressed: true
-    },
-    {
-      privateKeyHex: 'fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140',
-      wifUncompressed: '5Km2kuu7vtFDPpxywn4u3NLpbr5jKpTB3jsuDU2KYEqetqj84qw',
-      wifCompressed: 'L5oLkpV3aqBjhki6LmvChTCV6odsp4SXM6FfU2Gppt5kFLaHLuZ9',
-      compressed: true
-    }
-  ]
-
-  it('should encode compressed private key to WIF', async () => {
-    const wif = await encodeWif(testVectors[0].privateKeyHex, true)
-    expect(wif).toBe(testVectors[0].wifCompressed)
-  })
-
-  it('should decode compressed WIF correctly', async () => {
-    const decoded = await decodeWif(testVectors[0].wifCompressed)
-    expect(decoded).not.toBeNull()
-    expect(decoded?.privateKeyHex).toBe(testVectors[0].privateKeyHex)
-    expect(decoded?.compressed).toBe(true)
-    expect(decoded?.valid).toBe(true)
-  })
-
-  it('should encode uncompressed private key to WIF', async () => {
-    const wif = await encodeWif(testVectors[0].privateKeyHex, false)
-    expect(wif).toBe(testVectors[0].wifUncompressed)
-  })
-
-  it('should decode uncompressed WIF correctly', async () => {
-    const decoded = await decodeWif(testVectors[0].wifUncompressed)
-    expect(decoded).not.toBeNull()
-    expect(decoded?.privateKeyHex).toBe(testVectors[0].privateKeyHex)
-    expect(decoded?.compressed).toBe(false)
-    expect(decoded?.valid).toBe(true)
-  })
-
-  it('should validate correct WIF', async () => {
-    const result = await validateWif(testVectors[0].wifCompressed)
-    expect(result.valid).toBe(true)
-    expect(result.error).toBeUndefined()
-  })
-
-  it('should reject invalid WIF with bad checksum', async () => {
-    const invalidWif = 'KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWm' // Changed last char
-    const result = await validateWif(invalidWif)
-    expect(result.valid).toBe(false)
-    expect(result.error).toBeDefined()
-  })
-
-  it('should reject WIF with invalid characters', async () => {
-    const result = await validateWif('KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoW0') // Contains '0'
-    expect(result.valid).toBe(false)
-    expect(result.error).toBe('Invalid characters')
-  })
-
-  it('should reject empty string', async () => {
-    const result = await validateWif('')
-    expect(result.valid).toBe(false)
-  })
-
-  it('should generate WIF encoding steps correctly', async () => {
-    const steps = await generateWifSteps(testVectors[0].privateKeyHex, true)
-    expect(steps.wif).toBe(testVectors[0].wifCompressed)
-    expect(steps.step1).toContain('80') // Mainnet prefix
-    expect(steps.step1).toContain('01') // Compressed suffix
-    expect(steps.checksumFirst4).toHaveLength(8) // 4 bytes in hex
+  it('rejects bad characters and lengths', () => {
+    expect(validatePrivateKeyHex('xyz').error).toMatch(/hexadecimal/)
+    expect(validatePrivateKeyHex('abcd').error).toMatch(/got 4/)
+    expect(validatePrivateKeyHex('').valid).toBe(false)
   })
 })
 
-describe('Private Key Generation and Derivation', () => {
-  it('should generate a valid random private key', async () => {
-    const wif = await generateRandomPrivateKey()
-    const validation = await validateWif(wif)
-    expect(validation.valid).toBe(true)
-  })
-
-  it('should derive key data from valid WIF', async () => {
-    const wif = 'KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn'
-    const keyData = await privateKeyFromWif(wif)
-    
-    expect(keyData).not.toBeNull()
-    expect(keyData?.privateKeyWif).toBe(wif)
-    expect(keyData?.privateKeyHex).toHaveLength(64)
-    expect(keyData?.compressed).toBe(true)
-    expect(keyData?.publicKeyHex).toBeDefined()
-    expect(keyData?.p2pkhAddress).toBeDefined()
-    expect(keyData?.bech32Address).toBeDefined()
-  })
-
-  it('should derive key data from valid hex', async () => {
-    const hex = '0000000000000000000000000000000000000000000000000000000000000001'
-    const keyData = await privateKeyFromHex(hex)
-    
-    expect(keyData).not.toBeNull()
-    expect(keyData?.privateKeyHex).toBe(hex)
-    expect(keyData?.compressed).toBe(true)
-    expect(keyData?.publicKeyHex).toBeDefined()
-  })
-
-  it('should reject invalid hex length', async () => {
-    const invalidHex = '0001' // Too short
-    const keyData = await privateKeyFromHex(invalidHex)
-    expect(keyData).toBeNull()
+describe('generateRandomPrivateKey', () => {
+  it('produces distinct in-range keys', () => {
+    const keys = new Set(Array.from({ length: 20 }, generateRandomPrivateKey))
+    expect(keys.size).toBe(20)
+    for (const key of keys) expect(validatePrivateKeyHex(key).valid).toBe(true)
   })
 })
 
-describe('Public Key Validation', () => {
-  it('should validate compressed public key with 02 prefix', () => {
-    const pubkey = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
-    const result = validatePublicKey(pubkey)
-    expect(result.valid).toBe(true)
-  })
-
-  it('should validate compressed public key with 03 prefix', () => {
-    const pubkey = '0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
-    const result = validatePublicKey(pubkey)
-    expect(result.valid).toBe(true)
-  })
-
-  it('should validate uncompressed public key with 04 prefix', () => {
-    const pubkey = '0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8'
-    const result = validatePublicKey(pubkey)
-    expect(result.valid).toBe(true)
-  })
-
-  it('should reject public key with invalid prefix', () => {
-    const pubkey = '0179be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
-    const result = validatePublicKey(pubkey)
-    expect(result.valid).toBe(false)
-    expect(result.error).toBe('Invalid prefix')
-  })
-
-  it('should reject compressed public key with wrong length', () => {
-    const pubkey = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f817' // Missing 2 chars
-    const result = validatePublicKey(pubkey)
-    expect(result.valid).toBe(false)
-    expect(result.error).toBe('Missing characters')
-  })
-
-  it('should reject uncompressed public key with wrong length', () => {
-    const pubkey = '0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4' // Missing chars
-    const result = validatePublicKey(pubkey)
-    expect(result.valid).toBe(false)
-    expect(result.error).toBe('Missing characters')
-  })
-
-  it('should reject non-hex characters', () => {
-    const pubkey = '02zzbe667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798'
-    const result = validatePublicKey(pubkey)
-    expect(result.valid).toBe(false)
-    expect(result.error).toBe('Invalid characters')
-  })
-})
-
-describe('Edge Cases and Error Handling', () => {
-  it('should handle null and undefined inputs gracefully', async () => {
-    expect(isValidHex('')).toBe(false)
-    expect(validatePublicKey('').valid).toBe(false)
-    
-    const wifResult = await validateWif('')
-    expect(wifResult.valid).toBe(false)
-  })
-
-  it('should handle extremely small private key values', async () => {
-    const smallKey = '0000000000000000000000000000000000000000000000000000000000000001'
-    const wif = await encodeWif(smallKey, true)
-    expect(wif).toBeDefined()
-    expect(wif).not.toBeNull()
-  })
-
-  it('should handle maximum valid private key value', async () => {
-    // Just below the curve order
-    const maxKey = 'fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140'
-    const wif = await encodeWif(maxKey, true)
-    expect(wif).toBeDefined()
-    expect(wif).not.toBeNull()
-  })
-
-  it('should reject private key equal to zero', async () => {
-    const zeroKey = '0000000000000000000000000000000000000000000000000000000000000000'
-    const keyData = await privateKeyFromHex(zeroKey)
-    expect(keyData).toBeDefined()
-    expect(keyData).toBeNull()
-  })
-
-  it('should handle very long input strings', async () => {
-    const longString = 'a'.repeat(10000)
-    expect(isValidHex(longString)).toBe(true) // All 'a's are valid hex
-    expect(validatePublicKey(longString).valid).toBe(false) // But not valid public key
-  })
-})
-
-describe('Cryptographic Standards Compliance', () => {
-  it('should generate SECP256k1 compatible key pairs', async () => {
-    const wif = await generateRandomPrivateKey()
-    const keyData = await privateKeyFromWif(wif)
-    
-    // Public key should be 33 bytes (compressed) or 65 bytes (uncompressed) in hex
-    expect(keyData?.publicKeyHex).toBeDefined()
-    const pubkeyLength = keyData!.publicKeyHex!.length
-    expect([66, 130]).toContain(pubkeyLength)
-  })
-
-  it('should use correct Bitcoin mainnet version bytes', async () => {
-    const privateKeyHex = '0000000000000000000000000000000000000000000000000000000000000001'
-    const wif = await encodeWif(privateKeyHex, true)
-    
-    // WIF should start with 'K' or 'L' for compressed mainnet keys
-    expect(wif![0]).toMatch(/[KL]/)
-  })
-
-  it('should generate valid checksums', async () => {
-    const privateKeyHex = '0000000000000000000000000000000000000000000000000000000000000001'
-    const wif = await encodeWif(privateKeyHex, true)
-    
-    const decoded = await decodeWif(wif!)
-    expect(decoded?.valid).toBe(true)
-    expect(decoded?.checksum).toBeDefined()
-    expect(decoded?.checksum.length).toBe(8) // 4 bytes in hex
-  })
-})
-
-describe('Performance and Stress Tests', () => {
-  it('should handle multiple concurrent key generations', async () => {
-    const promises = Array.from({ length: 10 }, () => generateRandomPrivateKey())
-    const keys = await Promise.all(promises)
-    
-    expect(keys.length).toBe(10)
-    keys.forEach(key => {
-      expect(key).toBeDefined()
-      expect(key.length).toBeGreaterThan(0)
+describe('wifSteps', () => {
+  it('reproduces every step of the wiki example', () => {
+    expect(wifSteps(WIKI_KEY, false)).toEqual({
+      version: '80',
+      privateKey: WIKI_KEY,
+      compressionFlag: '',
+      extendedKey: '80' + WIKI_KEY,
+      firstSha256: '8147786c4d15106333bf278d71dadaf1079ef2d2440a4dde37d747ded5403592',
+      secondSha256: '507a5b8dfed0fc6fe8801743720cedec06aa5c6fca72b07c49964492fb98a714',
+      checksum: '507a5b8d',
+      extendedKeyWithChecksum: '80' + WIKI_KEY + '507a5b8d',
+      wif: WIKI_WIF,
     })
-    
-    // All keys should be unique
-    const uniqueKeys = new Set(keys)
-    expect(uniqueKeys.size).toBe(10)
   })
 
-  it('should handle rapid sequential validations', async () => {
-    const wif = 'KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn'
-    
-    const validations = await Promise.all(
-      Array.from({ length: 100 }, () => validateWif(wif))
-    )
-    
-    expect(validations.every(v => v.valid)).toBe(true)
+  it('adds the 0x01 compression flag', () => {
+    const steps = wifSteps(KEY_ONE, true)
+    expect(steps.compressionFlag).toBe('01')
+    expect(steps.extendedKey).toBe('80' + KEY_ONE + '01')
+  })
+
+  it('throws for an invalid key', () => {
+    expect(() => wifSteps('0'.repeat(64), true)).toThrow(/Out of range/)
+  })
+})
+
+describe('encodeWif', () => {
+  it('encodes key 1 in both formats', () => {
+    expect(encodeWif(KEY_ONE, true)).toBe('KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn')
+    expect(encodeWif(KEY_ONE, false)).toBe('5HpHagT65TZzG1PH3CSu63k8DbpvD8s5ip4nEB3kEsreAnchuDf')
+  })
+
+  it('normalizes uppercase hex', () => {
+    expect(encodeWif(WIKI_KEY.toUpperCase(), false)).toBe(WIKI_WIF)
+  })
+})
+
+describe('decodeWif', () => {
+  it('decodes an uncompressed WIF', () => {
+    expect(decodeWif(WIKI_WIF)).toEqual({
+      valid: true,
+      version: '80',
+      privateKeyHex: WIKI_KEY,
+      compressed: false,
+      compressionFlag: '',
+      checksum: '507a5b8d',
+      expectedChecksum: '507a5b8d',
+      checksumValid: true,
+    })
+  })
+
+  it('decodes a compressed WIF', () => {
+    const decoded = decodeWif(BIP84_WIF)
+    expect(decoded.valid).toBe(true)
+    expect(decoded.compressed).toBe(true)
+    expect(decoded.compressionFlag).toBe('01')
+    expect(encodeWif(decoded.privateKeyHex!, true)).toBe(BIP84_WIF)
+  })
+
+  it('reports a checksum mismatch with the parsed parts', () => {
+    const decoded = decodeWif(WIKI_WIF.slice(0, -1) + 'K')
+    expect(decoded.valid).toBe(false)
+    expect(decoded.error).toMatch(/Checksum mismatch/)
+    expect(decoded.privateKeyHex).toBeDefined()
+  })
+
+  it('rejects non-Base58 characters, bad lengths, and empty input', () => {
+    expect(decodeWif('0OIl').error).toMatch(/Base58/)
+    expect(decodeWif('5HueCGU8').error).toMatch(/Invalid length/)
+    expect(decodeWif('').error).toBe('Empty input')
+  })
+
+  it('rejects testnet and unknown version bytes', () => {
+    // BIP-49 testnet example key
+    expect(decodeWif('cULrpoZGXiuC19Uhvykx7NugygA3k86b3hmdCeyvHYQZSxojGyXJ').error).toMatch(/Testnet/)
+    const other = encodeBase58Check(concatBytes(new Uint8Array([0x81]), hexToBytes(KEY_ONE)))
+    expect(decodeWif(other).error).toMatch(/Unknown version byte 0x81/)
+  })
+
+  it('rejects a bad compression flag', () => {
+    const bad = encodeBase58Check(concatBytes(new Uint8Array([0x80]), hexToBytes(KEY_ONE), new Uint8Array([0x02])))
+    expect(decodeWif(bad).error).toMatch(/compression flag 0x02/)
+  })
+
+  it('rejects out-of-range keys', () => {
+    const zero = encodeBase58Check(concatBytes(new Uint8Array([0x80]), new Uint8Array(32), new Uint8Array([0x01])))
+    expect(decodeWif(zero).error).toMatch(/Out of range/)
+  })
+})
+
+describe('validateWif', () => {
+  it('returns only validity and error', () => {
+    expect(validateWif(WIKI_WIF)).toEqual({ valid: true })
+    expect(validateWif('abc')).toEqual({ valid: false, error: expect.any(String) })
+  })
+})
+
+describe('derivePublicKey', () => {
+  it('derives G from key 1', () => {
+    expect(derivePublicKey(KEY_ONE, true)).toBe(G_COMPRESSED)
+    expect(derivePublicKey(KEY_ONE, false)).toBe(G_UNCOMPRESSED)
+  })
+
+  it('matches the BIP-84 example', () => {
+    expect(derivePublicKey(decodeWif(BIP84_WIF).privateKeyHex!, true)).toBe(BIP84_PUBKEY)
+  })
+
+  it('throws for an invalid key', () => {
+    expect(() => derivePublicKey('00', true)).toThrow()
+  })
+})
+
+describe('validatePublicKey', () => {
+  it('accepts valid compressed and uncompressed keys', () => {
+    expect(validatePublicKey(G_COMPRESSED)).toEqual({ valid: true })
+    expect(validatePublicKey(G_UNCOMPRESSED)).toEqual({ valid: true })
+    expect(validatePublicKey(BIP84_PUBKEY.toUpperCase())).toEqual({ valid: true })
+  })
+
+  it('rejects bad prefixes, characters, and lengths', () => {
+    expect(validatePublicKey('05' + 'ab'.repeat(32)).error).toMatch(/Invalid prefix 05/)
+    expect(validatePublicKey('').error).toMatch(/Invalid prefix \(none\)/)
+    expect(validatePublicKey('02zz').error).toMatch(/hexadecimal/)
+    expect(validatePublicKey(G_COMPRESSED.slice(0, -2)).error).toMatch(/66 hex characters/)
+    expect(validatePublicKey(G_UNCOMPRESSED + '00').error).toMatch(/130 hex characters/)
+  })
+
+  it('rejects points that are not on the curve', () => {
+    expect(validatePublicKey('02' + 'ff'.repeat(32)).error).toMatch(/not a point|Not a point/)
+    const wrongY = G_UNCOMPRESSED.slice(0, -1) + '9'
+    expect(validatePublicKey(wrongY).error).toBe('Not a point on the secp256k1 curve')
+  })
+})
+
+describe('describePublicKey', () => {
+  it('describes a compressed key', () => {
+    expect(describePublicKey(G_COMPRESSED)).toEqual({
+      compressed: true,
+      byteLength: 33,
+      hexLength: 66,
+      prefix: '02',
+      prefixMeaning: 'Compressed, even y-coordinate',
+      x: G_COMPRESSED.slice(2),
+      y: G_UNCOMPRESSED.slice(66),
+      yParity: 'even',
+    })
+  })
+
+  it('describes an uncompressed key', () => {
+    const description = describePublicKey(G_UNCOMPRESSED)
+    expect(description.compressed).toBe(false)
+    expect(description.byteLength).toBe(65)
+    expect(description.prefixMeaning).toMatch(/Uncompressed/)
+  })
+
+  it('reports odd parity for an 03 key', () => {
+    expect(describePublicKey(BIP84_PUBKEY).yParity).toBe('odd')
+  })
+
+  it('throws for an invalid key', () => {
+    expect(() => describePublicKey('02')).toThrow()
+  })
+})
+
+describe('compressPublicKey', () => {
+  it('compresses an uncompressed key', () => {
+    expect(compressPublicKey(G_UNCOMPRESSED)).toBe(G_COMPRESSED)
   })
 })

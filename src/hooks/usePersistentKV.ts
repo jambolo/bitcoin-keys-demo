@@ -1,86 +1,67 @@
-import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 
-type Serializer<T> = {
-  parse: (raw: string) => T
-  stringify: (value: T) => string
+// Same-window change notification; the browser's `storage` event covers other windows
+const CHANGE_EVENT = 'persistent-kv-change'
+
+interface ChangeDetail {
+  key: string
+  origin: string
 }
 
-const defaultSerializer: Serializer<unknown> = {
-  parse: (raw: string) => JSON.parse(raw),
-  stringify: (value: unknown) => JSON.stringify(value),
+function readStored<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key)
+    return raw === null ? fallback : (JSON.parse(raw) as T)
+  } catch {
+    return fallback
+  }
 }
 
-export function usePersistentKV<T = string>(
-  key: string,
-  initialValue: T,
-  serializer?: Serializer<T>
-): [T, Dispatch<SetStateAction<T>>] {
-  const activeSerializer = useMemo(
-    () => serializer ?? (defaultSerializer as Serializer<T>),
-    [serializer]
-  )
-
-  const readValue = useCallback((): T => {
-    if (typeof window === 'undefined') {
-      return initialValue
-    }
-
-    try {
-      const stored = window.localStorage.getItem(key)
-      if (stored === null) {
-        return initialValue
-      }
-
-      return activeSerializer.parse(stored)
-    } catch {
-      return initialValue
-    }
-  }, [activeSerializer, initialValue, key])
-
-  const [value, setValue] = useState<T>(readValue)
+// useState persisted to localStorage as JSON and kept in sync across hook instances and windows
+export function usePersistentKV<T>(key: string, initialValue: T): [T, Dispatch<SetStateAction<T>>] {
+  const origin = useId()
+  const initialRef = useRef(initialValue)
+  const [value, setValue] = useState<T>(() => readStored(key, initialValue))
+  const valueRef = useRef(value)
 
   useEffect(() => {
-    setValue(readValue())
-  }, [readValue])
+    const reload = () => {
+      const stored = readStored(key, initialRef.current)
+      valueRef.current = stored
+      setValue(stored)
+    }
+    reload()
 
-  const setPersistentValue: Dispatch<SetStateAction<T>> = useCallback(
-    (next) => {
-      setValue((previous) => {
-        const resolved = next instanceof Function ? next(previous) : next
-
-        try {
-          window.localStorage.setItem(key, activeSerializer.stringify(resolved))
-        } catch {
-          // Ignore storage write failures (private mode/quota issues)
-        }
-
-        return resolved
-      })
-    },
-    [activeSerializer, key]
-  )
-
-  useEffect(() => {
+    const onChange = (event: Event) => {
+      const detail = (event as CustomEvent<ChangeDetail>).detail
+      if (detail.key === key && detail.origin !== origin) reload()
+    }
     const onStorage = (event: StorageEvent) => {
-      if (event.storageArea !== window.localStorage || event.key !== key) {
-        return
-      }
-
-      if (event.newValue === null) {
-        setValue(initialValue)
-        return
-      }
-
-      try {
-        setValue(activeSerializer.parse(event.newValue))
-      } catch {
-        setValue(initialValue)
-      }
+      if (event.storageArea === window.localStorage && (event.key === key || event.key === null)) reload()
     }
-
+    window.addEventListener(CHANGE_EVENT, onChange)
     window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [activeSerializer, initialValue, key])
+    return () => {
+      window.removeEventListener(CHANGE_EVENT, onChange)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [key, origin])
+
+  const setPersistentValue = useCallback<Dispatch<SetStateAction<T>>>(
+    (next) => {
+      const resolved = next instanceof Function ? next(valueRef.current) : next
+      if (Object.is(resolved, valueRef.current)) return
+      valueRef.current = resolved
+      setValue(resolved)
+      try {
+        window.localStorage.setItem(key, JSON.stringify(resolved))
+      } catch {
+        // Storage unavailable (private mode or quota); keep the in-memory value
+      }
+      window.dispatchEvent(new CustomEvent<ChangeDetail>(CHANGE_EVENT, { detail: { key, origin } }))
+    },
+    [key, origin],
+  )
 
   return [value, setPersistentValue]
 }

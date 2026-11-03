@@ -1,56 +1,77 @@
-import { describe, it, expect } from 'vitest'
-import {
-  generateMiniKey,
-  validateMiniKey,
-  miniKeyToPrivateKey
-} from './mini-key'
-import { isValidHex } from './keys'
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
+import { BASE58_ALPHABET } from './base58'
+import { generateMiniKey, miniKeyToPrivateKey, validateMiniKey } from './mini-key'
 
-describe('Mini Key', () => {
-  // Known mini key test vector
-  const knownMiniKey = 'S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy'
+// Bitcoin wiki "Mini private key format" example
+const WIKI_MINI_KEY = 'S6c56bnXQiBjk9mqSYE7ykVQ7NzrRy'
+const WIKI_PRIVATE_KEY = '4c7a9640c72dc2099f23715d0c8a0d8a35f8906e3cab61dd3f78b67bf887c9ab'
+const WIKI_CHECK_HASH = '000f2453798ad4f951eecced2242eaef3e1cbc8a7c813c203ac7ffe57060355d'
 
-  it('should validate known valid mini key', async () => {
-    const result = await validateMiniKey(knownMiniKey)
+function ruleResults(miniKey: string) {
+  return Object.fromEntries(validateMiniKey(miniKey).rules.map((rule) => [rule.id, rule.passed]))
+}
+
+describe('validateMiniKey', () => {
+  it('accepts the wiki example and reports the check hash', () => {
+    const result = validateMiniKey(WIKI_MINI_KEY)
     expect(result.valid).toBe(true)
+    expect(result.error).toBeUndefined()
+    expect(result.checkHash).toBe(WIKI_CHECK_HASH)
+    expect(result.rules.every((rule) => rule.passed)).toBe(true)
   })
 
-  it('should reject mini key with wrong length', async () => {
-    const result = await validateMiniKey('S6c56bnXQiBjk9mqSYE7ykVQ7NzrR') // 29 chars, not 30
-    expect(result.valid).toBe(false)
-    expect(result.error).toContain('30 characters')
+  it('rejects a wrong length', () => {
+    expect(validateMiniKey(WIKI_MINI_KEY.slice(0, -1)).error).toMatch(/got 29/)
+    expect(ruleResults(WIKI_MINI_KEY.slice(0, -1)).length).toBe(false)
   })
 
-  it('should reject mini key not starting with S', async () => {
-    const result = await validateMiniKey('A6c56bnXQiBjk9mqSYE7ykVQ7NzrRy')
-    expect(result.valid).toBe(false)
-    expect(result.error).toContain('must be \'S\'')
+  it('rejects a missing S prefix', () => {
+    const key = 'T' + WIKI_MINI_KEY.slice(1)
+    expect(validateMiniKey(key).error).toMatch(/'S'/)
+    expect(ruleResults(key)).toMatchObject({ length: true, prefix: false })
   })
 
-  it('should reject mini key with invalid characters', async () => {
-    const result = await validateMiniKey('S0c56bnXQiBjk9mqSYE7ykVQ7NzrRy') // Contains '0'
-    expect(result.valid).toBe(false)
-    expect(result.error).toContain('base58')
+  it('rejects non-Base58 characters', () => {
+    const key = WIKI_MINI_KEY.slice(0, -1) + '0'
+    expect(validateMiniKey(key).error).toMatch(/Base58/)
+    expect(ruleResults(key)).toMatchObject({ alphabet: false, check: false })
   })
 
-  it('should convert valid mini key to private key', async () => {
-    const privateKeyHex = await miniKeyToPrivateKey(knownMiniKey)
-    expect(privateKeyHex).not.toBeNull()
-    expect(privateKeyHex).toHaveLength(64)
-    expect(isValidHex(privateKeyHex!, 64)).toBe(true)
+  it('rejects a typo that fails the hash check', () => {
+    const key = WIKI_MINI_KEY.slice(0, -1) + 'z'
+    expect(validateMiniKey(key).error).toMatch(/Typo check failed/)
+    expect(ruleResults(key)).toEqual({ length: true, prefix: true, alphabet: true, check: false })
   })
 
-  it('should return null for invalid mini key', async () => {
-    const privateKeyHex = await miniKeyToPrivateKey('invalid')
-    expect(privateKeyHex).toBeNull()
+  it('accepts a well-formed legacy 22-character key', () => {
+    let legacy = ''
+    for (let i = 0; !legacy; i++) {
+      const candidate = 'S' + i.toString().padStart(21, '1').replace(/0/g, 'z')
+      if (validateMiniKey(candidate).valid) legacy = candidate
+    }
+    expect(legacy).toHaveLength(22)
+  })
+})
+
+describe('miniKeyToPrivateKey', () => {
+  it('returns SHA256 of the mini key', () => {
+    expect(miniKeyToPrivateKey(WIKI_MINI_KEY)).toBe(WIKI_PRIVATE_KEY)
   })
 
-  it('should generate valid mini key', async () => {
-    const miniKey = await generateMiniKey()
-    expect(miniKey).toHaveLength(30)
-    expect(miniKey.startsWith('S')).toBe(true)
-    
-    const validation = await validateMiniKey(miniKey)
-    expect(validation.valid).toBe(true)
+  it('throws for an invalid mini key', () => {
+    expect(() => miniKeyToPrivateKey('S123')).toThrow()
+  })
+})
+
+describe('generateMiniKey', () => {
+  it('generates valid 30-character keys from the Base58 alphabet', () => {
+    for (let i = 0; i < 5; i++) {
+      const key = generateMiniKey()
+      expect(key).toHaveLength(30)
+      expect(key[0]).toBe('S')
+      expect([...key].every((c) => BASE58_ALPHABET.includes(c))).toBe(true)
+      expect(validateMiniKey(key).valid).toBe(true)
+    }
   })
 })

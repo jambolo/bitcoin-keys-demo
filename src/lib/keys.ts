@@ -1,257 +1,222 @@
-import { Buffer } from '@/lib/polyfills'
-import { 
-  generatePublicKey,
-  doubleSha256,
-  hash160
-} from '@/lib/crypto'
-import {
-  decodeBase58,
-  encodeBase58,
-} from './base58'
+// Private keys, WIF encoding, and public keys
+import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { bytesToHex, hexToBytes, sha256 } from './hash'
+import { decodeBase58, encodeBase58, isBase58 } from './base58'
 
-import * as secp256k1 from 'secp256k1'
+export interface Validation {
+  valid: boolean
+  error?: string
+}
 
-export interface BitcoinKeyData {
-  privateKeyWif?: string
+// secp256k1 group order n
+export const CURVE_ORDER = secp256k1.Point.Fn.ORDER
+
+export const WIF_VERSION = 0x80
+export const TESTNET_WIF_VERSION = 0xef
+export const COMPRESSION_FLAG = 0x01
+
+const HEX_CHARS = /^[0-9a-fA-F]*$/
+
+function byteHex(byte: number): string {
+  return byte.toString(16).padStart(2, '0')
+}
+
+// Private keys
+
+export function validatePrivateKeyHex(hex: string): Validation {
+  if (!HEX_CHARS.test(hex)) return { valid: false, error: 'Only hexadecimal characters (0-9, a-f) are allowed' }
+  if (hex.length !== 64) return { valid: false, error: `Must be 64 hex characters (32 bytes); got ${hex.length}` }
+  const k = BigInt('0x' + hex)
+  if (k === 0n || k >= CURVE_ORDER) {
+    return { valid: false, error: 'Out of range: must be between 1 and n − 1 (the secp256k1 group order)' }
+  }
+  return { valid: true }
+}
+
+function assertPrivateKeyHex(hex: string): void {
+  const result = validatePrivateKeyHex(hex)
+  if (!result.valid) throw new Error(result.error)
+}
+
+export function generateRandomPrivateKey(): string {
+  return bytesToHex(secp256k1.utils.randomSecretKey())
+}
+
+// WIF
+
+export interface WifSteps {
+  version: string
+  privateKey: string
+  compressionFlag: string
+  extendedKey: string
+  firstSha256: string
+  secondSha256: string
+  checksum: string
+  extendedKeyWithChecksum: string
+  wif: string
+}
+
+// Every intermediate value of WIF encoding
+export function wifSteps(privateKeyHex: string, compressed: boolean): WifSteps {
+  assertPrivateKeyHex(privateKeyHex)
+  const privateKey = privateKeyHex.toLowerCase()
+  const version = byteHex(WIF_VERSION)
+  const compressionFlag = compressed ? byteHex(COMPRESSION_FLAG) : ''
+  const extendedKey = version + privateKey + compressionFlag
+  const first = sha256(hexToBytes(extendedKey))
+  const second = sha256(first)
+  const checksum = bytesToHex(second.slice(0, 4))
+  const extendedKeyWithChecksum = extendedKey + checksum
+  return {
+    version,
+    privateKey,
+    compressionFlag,
+    extendedKey,
+    firstSha256: bytesToHex(first),
+    secondSha256: bytesToHex(second),
+    checksum,
+    extendedKeyWithChecksum,
+    wif: encodeBase58(hexToBytes(extendedKeyWithChecksum)),
+  }
+}
+
+export function encodeWif(privateKeyHex: string, compressed: boolean): string {
+  return wifSteps(privateKeyHex, compressed).wif
+}
+
+export interface WifDecoding extends Validation {
+  version?: string
   privateKeyHex?: string
   compressed?: boolean
-  publicKeyHex?: string
-  publicKeyHash?: string
-  p2pkhAddress?: string
-  p2shAddress?: string
-  bech32Address?: string
-  taprootAddress?: string
+  compressionFlag?: string
+  checksum?: string
+  expectedChecksum?: string
+  checksumValid?: boolean
 }
 
-// Utility functions
-export function isValidHex(hex: string, expectedLength?: number): boolean {
-  if (!hex || typeof hex !== 'string') return false
-  if (!/^[0-9a-fA-F]*$/.test(hex)) return false
-  if (expectedLength && hex.length !== expectedLength) return false
-  return true
-}
+// Decodes a WIF, reporting every component that could be parsed even when invalid
+export function decodeWif(wif: string): WifDecoding {
+  if (wif.length === 0) return { valid: false, error: 'Empty input' }
+  if (!isBase58(wif)) return { valid: false, error: 'Contains characters outside the Base58 alphabet' }
 
-// Private key functions
-export async function generateRandomPrivateKey(): Promise<string> {
-  try {
-    const privateKeyBytes = new Uint8Array(32)
-    crypto.getRandomValues(privateKeyBytes)
-    
-    if (privateKeyBytes.every(b => b === 0)) {
-      privateKeyBytes[31] = 1
-    }
-    
-    const privateKeyHex = Array.from(privateKeyBytes).map(b => b.toString(16).padStart(2, '0')).join('')
-    const wif = await encodeWif(privateKeyHex, true)
-    return wif || 'KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn'
-  } catch (error) {
-    console.error('Failed to generate random private key:', error)
-    return 'KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn'
-  }
-}
-
-export async function encodeWif(privateKeyHex: string, compressed: boolean = true): Promise<string | null> {
-  if (!isValidHex(privateKeyHex, 64)) return null
-  
-  try {
-    const prefix = '80' // Mainnet prefix
-    const suffix = compressed ? '01' : ''
-    const extended = prefix + privateKeyHex + suffix
-    
-    const extendedBytes = new Uint8Array(extended.length / 2)
-    for (let i = 0; i < extended.length; i += 2) {
-      extendedBytes[i / 2] = parseInt(extended.substring(i, i + 2), 16)
-    }
-    
-    const checksum = await doubleSha256(extendedBytes)
-    const checksumHex = Array.from(checksum.slice(0, 4)).map(b => b.toString(16).padStart(2, '0')).join('')
-    const finalHex = extended + checksumHex
-    
-    const finalBytes = new Uint8Array(finalHex.length / 2)
-    for (let i = 0; i < finalHex.length; i += 2) {
-      finalBytes[i / 2] = parseInt(finalHex.substring(i, i + 2), 16)
-    }
-    
-    return encodeBase58(finalBytes)
-  } catch (error) {
-    console.error('Failed to encode WIF:', error)
-    return null
-  }
-}
-
-export async function decodeWif(wif: string): Promise<{ privateKeyHex: string; compressed: boolean; checksum: string; valid: boolean } | null> {
-  try {
-    const decoded = decodeBase58(wif)
-    
-    if (decoded.length !== 37 && decoded.length !== 38) {
-      return null
-    }
-    
-    const prefix = decoded[0]
-    if (prefix !== 0x80) return null
-    
-    const compressed = decoded.length === 38
-    const privateKeyEnd = compressed ? -5 : -4
-    const privateKeyHex = Array.from(decoded.slice(1, privateKeyEnd)).map(b => b.toString(16).padStart(2, '0')).join('')
-    const checksum = Array.from(decoded.slice(-4)).map(b => b.toString(16).padStart(2, '0')).join('')
-    
-    // Validate checksum
-    const payload = decoded.slice(0, -4)
-    const calculatedChecksum = await doubleSha256(payload)
-    const calculatedChecksumHex = Array.from(calculatedChecksum.slice(0, 4)).map(b => b.toString(16).padStart(2, '0')).join('')
-    
-    const valid = checksum === calculatedChecksumHex
-    
+  const bytes = decodeBase58(wif)
+  if (bytes.length !== 37 && bytes.length !== 38) {
     return {
-      privateKeyHex,
-      compressed,
-      checksum,
-      valid
+      valid: false,
+      error: `Invalid length: decodes to ${bytes.length} bytes (expected 37 for uncompressed or 38 for compressed)`,
     }
-  } catch (error) {
-    console.error('Failed to decode WIF:', error)
-    return null
   }
+
+  const payload = bytes.slice(0, -4)
+  const compressed = bytes.length === 38
+  const checksum = bytesToHex(bytes.slice(-4))
+  const expectedChecksum = bytesToHex(sha256(sha256(payload)).slice(0, 4))
+  const parts = {
+    version: byteHex(payload[0]),
+    privateKeyHex: bytesToHex(payload.slice(1, 33)),
+    compressed,
+    compressionFlag: compressed ? byteHex(payload[33]) : '',
+    checksum,
+    expectedChecksum,
+    checksumValid: checksum === expectedChecksum,
+  }
+
+  if (!parts.checksumValid) {
+    return { ...parts, valid: false, error: `Checksum mismatch: expected ${parts.expectedChecksum}` }
+  }
+  if (payload[0] !== WIF_VERSION) {
+    const error = payload[0] === TESTNET_WIF_VERSION
+      ? 'Testnet WIF (version 0xef); only mainnet keys (0x80) are supported'
+      : `Unknown version byte 0x${parts.version}; mainnet WIF uses 0x80`
+    return { ...parts, valid: false, error }
+  }
+  if (compressed && payload[33] !== COMPRESSION_FLAG) {
+    return { ...parts, valid: false, error: `Invalid compression flag 0x${parts.compressionFlag}; expected 0x01` }
+  }
+  const range = validatePrivateKeyHex(parts.privateKeyHex)
+  if (!range.valid) return { ...parts, valid: false, error: range.error }
+
+  return { ...parts, valid: true }
 }
 
-export async function validateWif(wif: string): Promise<{ valid: boolean; error?: string }> {
-  if (!wif || typeof wif !== 'string') {
-    return { valid: false, error: 'Invalid input' }
-  }
-  
-  // Check for invalid characters
-  if (!/^[123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz]+$/.test(wif)) {
-    return { valid: false, error: 'Invalid characters' }
-  }
-  
-  try {
-    const decoded = await decodeWif(wif)
-    if (!decoded) {
-      return { valid: false, error: 'Invalid WIF format' }
-    }
-    
-    if (!decoded.valid) {
-      return { valid: false, error: 'Checksum mismatch' }
-    }
-    
-    // Check private key range
-    if (!secp256k1.privateKeyVerify(Buffer.from(decoded.privateKeyHex, 'hex'))) {
-      return { valid: false, error: 'Private key is outside of the valid range' }
-    }
-    
-    return { valid: true }
-  } catch (error) {
-    return { valid: false, error: 'Decoding failed' }
-  }
+export function validateWif(wif: string): Validation {
+  const { valid, error } = decodeWif(wif)
+  return valid ? { valid } : { valid, error }
 }
 
-export async function generateWifSteps(privateKeyHex: string, compressed: boolean): Promise<{
-  step1: string
-  step2: string
-  step3: string
-  step4: string
-  checksumFirst4: string
-  wif: string
-}> {
-  const prefix = '80'
-  const suffix = compressed ? '01' : ''
-  const step1 = prefix + privateKeyHex + suffix
-  
-  const step1Bytes = new Uint8Array(step1.length / 2)
-  for (let i = 0; i < step1.length; i += 2) {
-    step1Bytes[i / 2] = parseInt(step1.substring(i, i + 2), 16)
-  }
-  
-  const checksumHash = await doubleSha256(step1Bytes)
-  const checksumFirst4 = Array.from(checksumHash.slice(0, 4)).map(b => b.toString(16).padStart(2, '0')).join('')
-  
-  const step2 = 'sha256(sha256(' + step1 + '))'
-  const step3 = Array.from(checksumHash).map(b => b.toString(16).padStart(2, '0')).join('')
-  const step4 = step1 + checksumFirst4
-  
-  const step4Bytes = new Uint8Array(step4.length / 2)
-  for (let i = 0; i < step4.length; i += 2) {
-    step4Bytes[i / 2] = parseInt(step4.substring(i, i + 2), 16)
-  }
-  
-  const wif = encodeBase58(step4Bytes)
-  
-  return {
-    step1,
-    step2,
-    step3,
-    step4,
-    checksumFirst4,
-    wif
-  }
+// Public keys
+
+export function derivePublicKey(privateKeyHex: string, compressed: boolean): string {
+  assertPrivateKeyHex(privateKeyHex)
+  return bytesToHex(secp256k1.getPublicKey(hexToBytes(privateKeyHex), compressed))
 }
 
-// Key derivation functions
-export async function privateKeyFromWif(wif: string): Promise<BitcoinKeyData | null> {
-  try {
-    const decoded = await decodeWif(wif)
-    if (!decoded || !decoded.valid) return null
-    
-    const publicKeyHex = generatePublicKey(decoded.privateKeyHex, decoded.compressed)
-    
-    // Import generateAddresses from address module
-    const { generateAddresses } = await import('./address')
-    const addresses = await generateAddresses(publicKeyHex)
-    
-    return {
-      privateKeyWif: wif,
-      privateKeyHex: decoded.privateKeyHex,
-      compressed: decoded.compressed,
-      publicKeyHex: publicKeyHex,
-      publicKeyHash: addresses.publicKeyHash,
-      p2pkhAddress: addresses.p2pkhAddress,
-      p2shAddress: addresses.p2shAddress,
-      bech32Address: addresses.bech32Address,
-      taprootAddress: addresses.taprootAddress
-    }
-  } catch (error) {
-    console.error('Failed to process WIF:', error)
-    return null
-  }
-}
+export function validatePublicKey(hex: string): Validation {
+  if (!HEX_CHARS.test(hex)) return { valid: false, error: 'Only hexadecimal characters (0-9, a-f) are allowed' }
 
-export async function privateKeyFromHex(hex: string): Promise<BitcoinKeyData | null> {
-  try {
-    if (!isValidHex(hex, 64)) return null
-    
-    const wif = await encodeWif(hex, true)
-    if (!wif) return null
-    
-    return await privateKeyFromWif(wif)
-  } catch (error) {
-    console.error('Failed to process hex private key:', error)
-    return null
-  }
-}
-
-// Public key validation
-export function validatePublicKey(pubkeyHex: string): { valid: boolean; error?: string } {
-  if (!pubkeyHex || typeof pubkeyHex !== 'string') {
-    return { valid: false, error: 'Invalid input' }
-  }
-  
-  if (!isValidHex(pubkeyHex)) {
-    return { valid: false, error: 'Invalid characters' }
-  }
-  
-  const prefix = pubkeyHex.substring(0, 2)
-  
+  const prefix = hex.slice(0, 2)
+  let expectedLength: number
+  let format: string
   if (prefix === '02' || prefix === '03') {
-    if (pubkeyHex.length !== 66) {
-      return { valid: false, error: pubkeyHex.length < 66 ? 'Missing characters' : 'Extra characters' }
-    }
+    expectedLength = 66
+    format = 'Compressed'
   } else if (prefix === '04') {
-    if (pubkeyHex.length !== 130) {
-      return { valid: false, error: pubkeyHex.length < 130 ? 'Missing characters' : 'Extra characters' }
-    }
+    expectedLength = 130
+    format = 'Uncompressed'
   } else {
-    return { valid: false, error: 'Invalid prefix' }
+    return {
+      valid: false,
+      error: `Invalid prefix ${prefix || '(none)'}: expected 02 or 03 (compressed) or 04 (uncompressed)`,
+    }
   }
-  
+  if (hex.length !== expectedLength) {
+    return {
+      valid: false,
+      error: `${format} public keys are ${expectedLength} hex characters (${expectedLength / 2} bytes); got ${hex.length}`,
+    }
+  }
+
+  try {
+    secp256k1.Point.fromHex(hex.toLowerCase()).assertValidity()
+  } catch {
+    return { valid: false, error: 'Not a point on the secp256k1 curve' }
+  }
   return { valid: true }
+}
+
+export interface PublicKeyDescription {
+  compressed: boolean
+  byteLength: number
+  hexLength: number
+  prefix: string
+  prefixMeaning: string
+  x: string
+  y: string
+  yParity: 'even' | 'odd'
+}
+
+// Describes a valid public key; throws if it is invalid
+export function describePublicKey(hex: string): PublicKeyDescription {
+  const validation = validatePublicKey(hex)
+  if (!validation.valid) throw new Error(validation.error)
+
+  const { x, y } = secp256k1.Point.fromHex(hex.toLowerCase()).toAffine()
+  const compressed = hex.length === 66
+  const prefix = hex.slice(0, 2)
+  const yParity = y % 2n === 0n ? 'even' : 'odd'
+  return {
+    compressed,
+    byteLength: hex.length / 2,
+    hexLength: hex.length,
+    prefix,
+    prefixMeaning: compressed ? `Compressed, ${yParity} y-coordinate` : 'Uncompressed, x and y coordinates follow',
+    x: x.toString(16).padStart(64, '0'),
+    y: y.toString(16).padStart(64, '0'),
+    yParity,
+  }
+}
+
+// Converts a valid public key to its compressed form
+export function compressPublicKey(hex: string): string {
+  return secp256k1.Point.fromHex(hex.toLowerCase()).toHex(true)
 }

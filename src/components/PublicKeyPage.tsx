@@ -1,107 +1,30 @@
-import { useState, useEffect } from 'react'
-import { Box, Stack, Typography, Alert } from '@mui/material'
-import { usePersistentKV } from '@/hooks/usePersistentKV'
+import { Alert, Box, Stack, Typography } from '@mui/material'
+import { ArrowRight, Shuffle } from '@phosphor-icons/react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
-import { Copy, Shuffle, ArrowRight } from '@phosphor-icons/react'
-import {
-  generateRandomPrivateKey,
-  privateKeyFromWif,
-  validatePublicKey,
-  BitcoinKeyData
-} from '@/lib/keys'
+import { CodeValue, FieldCaption } from '@/components/CodeValue'
+import { usePageState } from '@/hooks/usePageState'
+import { encodeWif, generateRandomPrivateKey } from '@/lib/keys'
+import { editValidationInput, editWif, INITIAL_PUBLIC_KEY_STATE, publicKeyView, syncPublicKey } from '@/state/publicKey'
+
+const monoInput = { '& input': { fontFamily: 'var(--font-mono)', fontSize: '0.875rem' } }
 
 export function PublicKeyPage() {
-  // Persistent inputs using local storage
-  const [wifInput, setWifInput] = usePersistentKV('public-key-wif-input', '')
-  const [publicKeyInput, setPublicKeyInput] = usePersistentKV('public-key-validation-input', '')
-
-  const [derivedData, setDerivedData] = useState<BitcoinKeyData | null>(null)
-  const [validation, setValidation] = useState<{ valid: boolean; error?: string }>({ valid: false })
-
-  // Get shared compressed WIF from Private Key page
-  const [sharedCompressedWif, setSharedCompressedWif] = usePersistentKV('shared-compressed-wif', '')
-
-  // Always sync with shared compressed WIF from Private Key page when it changes
-  useEffect(() => {
-    if (sharedCompressedWif && sharedCompressedWif !== wifInput) {
-      setWifInput(sharedCompressedWif)
-    }
-  }, [sharedCompressedWif, wifInput, setWifInput])
-
-  // Update shared state when local wifInput changes (unless it came from shared state)
-  useEffect(() => {
-    if (wifInput && wifInput !== sharedCompressedWif) {
-      setSharedCompressedWif(wifInput)
-    }
-  }, [wifInput, sharedCompressedWif, setSharedCompressedWif])
-
-  // Initialize with random key only on first load if no shared WIF exists
-  useEffect(() => {
-    const initializeWithRandom = async () => {
-      if (!wifInput && !sharedCompressedWif) {
-        const randomWif = await generateRandomPrivateKey()
-        setWifInput(randomWif)
-      }
-    }
-
-    initializeWithRandom()
-  }, []) // Remove dependencies to only run once on mount
-
-  // Handle WIF input for derivation
-  useEffect(() => {
-    const processWif = async () => {
-      if (wifInput) {
-        const data = await privateKeyFromWif(wifInput)
-        setDerivedData(data)
-
-        // Always update validation input with newly derived public key
-        if (data?.publicKeyHex) {
-          setPublicKeyInput(data.publicKeyHex)
-        }
-      } else {
-        setDerivedData(null)
-        setPublicKeyInput('')
-      }
-    }
-
-    processWif()
-  }, [wifInput, setPublicKeyInput])
-
-  // Handle public key validation
-  useEffect(() => {
-    if (publicKeyInput) {
-      const result = validatePublicKey(publicKeyInput)
-      setValidation(result)
-    } else {
-      setValidation({ valid: false })
-    }
-  }, [publicKeyInput])
-
-  const generateRandom = async () => {
-    const randomWif = await generateRandomPrivateKey()
-    setWifInput(randomWif)
-    // Update shared state so Private Key page stays in sync
-    setSharedCompressedWif(randomWif)
-  }
-
-  const copyToClipboard = (text: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).catch(console.error)
-    }
-  }
+  const [state, update] = usePageState('v2:public-key-page', INITIAL_PUBLIC_KEY_STATE, syncPublicKey)
+  const view = publicKeyView(state)
+  const derived = view.derived
 
   return (
     <Stack spacing={4}>
       <Box sx={{ textAlign: 'center' }}>
-        <Typography variant="h4" sx={{ fontWeight: 700, mb: 1 }}>Public Key</Typography>
-        <Typography color="text.secondary">
-          Derive public keys from private keys and validate public key formats.
+        <Typography variant="h4" component="h2" sx={{ fontWeight: 700, mb: 1 }}>
+          Public Key
         </Typography>
+        <Typography color="text.secondary">Derive public keys from private keys and validate public key formats.</Typography>
       </Box>
 
       {/* Derivation Section */}
@@ -117,83 +40,69 @@ export function PublicKeyPage() {
           <Stack spacing={3}>
             <Stack spacing={1}>
               <Label htmlFor="wif-derivation">Private Key (WIF)</Label>
-              <Stack direction="row" spacing={1}>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
                 <Input
                   id="wif-derivation"
-                  value={wifInput}
-                  onChange={(e) => setWifInput(e.target.value)}
+                  value={state.wif}
+                  onChange={(e) => update(editWif(state, e.target.value))}
                   placeholder="Enter WIF format private key"
-                  sx={{ '& input': { fontFamily: 'monospace', fontSize: '0.875rem' } }}
+                  error={!!view.wifError}
+                  helperText={view.wifError ?? 'Shared with the Private Key and Address pages'}
+                  sx={monoInput}
                 />
-                <Button variant="outline" size="icon" onClick={generateRandom} title="Generate Random">
+                <Button
+                  variant="outline"
+                  size="icon"
+                  onClick={() => update(editWif(state, encodeWif(generateRandomPrivateKey(), true)))}
+                  title="Generate Random"
+                  aria-label="Generate random private key"
+                >
                   <Shuffle size={16} />
                 </Button>
               </Stack>
-              {sharedCompressedWif && wifInput === sharedCompressedWif && (
-                <Typography variant="caption" color="primary.main">
-                  Using compressed WIF from Private Key page
-                </Typography>
-              )}
             </Stack>
 
-            {derivedData && (
+            {derived && (
               <Stack spacing={2}>
                 <Separator />
                 <Stack direction={{ xs: 'column', lg: 'row' }} spacing={3}>
-                  <Stack spacing={2} sx={{ flex: 1 }}>
+                  <Stack spacing={2} sx={{ flex: 1, minWidth: 0 }}>
+                    <CodeValue label="Private Key (Hex)" value={derived.privateKeyHex} copyable />
                     <Stack spacing={0.5}>
-                      <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>Private Key (Hex)</Typography>
-                      <Stack direction="row" spacing={1}>
-                        <Box component="code" sx={{ flex: 1, p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.875rem', wordBreak: 'break-all' }}>
-                          {derivedData.privateKeyHex}
-                        </Box>
-                        <Button variant="outline" size="icon" onClick={() => copyToClipboard(derivedData.privateKeyHex || '')} title="Copy">
-                          <Copy size={16} />
-                        </Button>
-                      </Stack>
-                    </Stack>
-
-                    <Stack spacing={0.5}>
-                      <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>Compression Flag</Typography>
-                      <Stack direction="row" spacing={1} alignItems="center">
-                        <Badge variant={derivedData.compressed ? 'default' : 'secondary'}>
-                          {derivedData.compressed ? 'Compressed' : 'Uncompressed'}
-                        </Badge>
+                      <FieldCaption>Compression Flag</FieldCaption>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                        <Badge variant={derived.compressed ? 'default' : 'secondary'}>{derived.compressed ? 'Compressed' : 'Uncompressed'}</Badge>
                         <Typography variant="body2" color="text.secondary">
-                          {derivedData.compressed ? 'Public key is 33 bytes (66 hex chars)' : 'Public key is 65 bytes (130 hex chars)'}
+                          Public key is {derived.description.byteLength} bytes ({derived.description.hexLength} hex chars)
                         </Typography>
                       </Stack>
                     </Stack>
                   </Stack>
 
-                  <Stack spacing={0.5} sx={{ flex: 1 }}>
-                    <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>Derived Public Key</Typography>
-                    <Stack direction="row" spacing={1}>
-                      <Box component="code" sx={{ flex: 1, p: 1, bgcolor: 'grey.100', borderRadius: 1, fontFamily: 'monospace', fontSize: '0.875rem', wordBreak: 'break-all', border: '1px solid', borderColor: 'primary.light' }}>
-                        {derivedData.publicKeyHex}
-                      </Box>
-                      <Button variant="outline" size="icon" onClick={() => copyToClipboard(derivedData.publicKeyHex || '')} title="Copy">
-                        <Copy size={16} />
-                      </Button>
-                    </Stack>
-                    <Typography variant="caption" color="text.secondary">
-                      {derivedData.compressed
-                        ? `Starts with ${derivedData.publicKeyHex?.slice(0, 2)} (compressed prefix)`
-                        : 'Starts with 04 (uncompressed prefix)'}
-                    </Typography>
-                    <Typography variant="caption" color="primary.main">
-                      Auto-populated in validation section below
-                    </Typography>
-                  </Stack>
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <CodeValue
+                      label="Derived Public Key"
+                      value={derived.publicKey}
+                      copyable
+                      highlight
+                      testId="derived-public-key"
+                      caption={`Prefix ${derived.description.prefix}: ${derived.description.prefixMeaning}`}
+                    />
+                  </Box>
                 </Stack>
 
                 <Alert severity="info">
-                  <Typography variant="subtitle2" sx={{ mb: 0.5 }}>Derivation Process</Typography>
-                  <Typography variant="body2">1. Private key → ECDSA point multiplication with generator point G</Typography>
-                  <Typography variant="body2">
-                    2. {derivedData.compressed ? 'Compressed format: Include only x-coordinate + prefix (02/03)' : 'Uncompressed format: Include both x and y coordinates + prefix (04)'}
+                  <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+                    Derivation Process
                   </Typography>
-                  <Typography variant="body2">3. Result: {derivedData.compressed ? '33-byte' : '65-byte'} public key</Typography>
+                  <Typography variant="body2">1. Private key k → elliptic curve point multiplication K = k·G on secp256k1</Typography>
+                  <Typography variant="body2">
+                    2.{' '}
+                    {derived.compressed
+                      ? `Compressed format: prefix ${derived.description.prefix} (${derived.description.yParity} y) + x-coordinate`
+                      : 'Uncompressed format: prefix 04 + x-coordinate + y-coordinate'}
+                  </Typography>
+                  <Typography variant="body2">3. Result: {derived.description.byteLength}-byte public key</Typography>
                 </Alert>
               </Stack>
             )}
@@ -216,57 +125,56 @@ export function PublicKeyPage() {
               <Label htmlFor="pubkey-validation">Public Key (Hex)</Label>
               <Input
                 id="pubkey-validation"
-                value={publicKeyInput}
-                onChange={(e) => setPublicKeyInput(e.target.value)}
+                value={state.validationInput.value}
+                onChange={(e) => update(editValidationInput(state, e.target.value))}
                 placeholder="Enter public key in hexadecimal format"
-                sx={{ '& input': { fontFamily: 'monospace', fontSize: '0.875rem' } }}
+                helperText={derived && state.validationInput.value === derived.publicKey ? 'Populated from the derived public key above' : undefined}
+                sx={monoInput}
               />
-              {derivedData?.publicKeyHex && publicKeyInput === derivedData.publicKeyHex && (
-                <Typography variant="caption" color="primary.main">
-                  Auto-populated from derivation section above
-                </Typography>
-              )}
             </Stack>
 
-            {publicKeyInput && (
+            {view.validation && (
               <Stack spacing={2}>
                 <Separator />
                 <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
                   <Stack spacing={0.5} sx={{ flex: 1 }}>
-                    <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>Validation Result</Typography>
-                    <Stack direction="row" spacing={1} alignItems="center">
-                      <Badge variant={validation.valid ? 'default' : 'destructive'}>
-                        {validation.valid ? 'Valid' : 'Invalid'}
-                      </Badge>
-                      {validation.error && (
+                    <FieldCaption>Validation Result</FieldCaption>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                      <Badge variant={view.validation.valid ? 'success' : 'destructive'}>{view.validation.valid ? 'Valid' : 'Invalid'}</Badge>
+                      {view.validation.error && (
                         <Typography variant="body2" color="error.main" component="span">
-                          {validation.error}
+                          {view.validation.error}
                         </Typography>
                       )}
                     </Stack>
                   </Stack>
 
-                  {validation.valid && (
-                    <Stack spacing={0.5} sx={{ flex: 1 }}>
-                      <Typography variant="caption" color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 1 }}>Format Details</Typography>
+                  {view.validatedKey && (
+                    <Stack spacing={0.5} sx={{ flex: 1, minWidth: 0 }}>
+                      <FieldCaption>Format Details</FieldCaption>
                       <Typography variant="body2">
-                        <strong>Length:</strong> {publicKeyInput.length} characters ({publicKeyInput.length / 2} bytes)
+                        <strong>Length:</strong> {view.validatedKey.hexLength} characters ({view.validatedKey.byteLength} bytes)
                       </Typography>
                       <Typography variant="body2">
-                        <strong>Type:</strong> {
-                          publicKeyInput.length === 66 ? 'Compressed' :
-                          publicKeyInput.length === 130 ? 'Uncompressed' : 'Unknown'
-                        }
+                        <strong>Type:</strong> {view.validatedKey.compressed ? 'Compressed' : 'Uncompressed'}
                       </Typography>
                       <Typography variant="body2">
-                        <strong>Prefix:</strong> {publicKeyInput.slice(0, 2)}
+                        <strong>Prefix:</strong> {view.validatedKey.prefix} ({view.validatedKey.prefixMeaning})
+                      </Typography>
+                      <Typography variant="body2" sx={{ wordBreak: 'break-all' }}>
+                        <strong>x:</strong> <code>{view.validatedKey.x}</code>
+                      </Typography>
+                      <Typography variant="body2" sx={{ wordBreak: 'break-all' }}>
+                        <strong>y:</strong> <code>{view.validatedKey.y}</code>
                       </Typography>
                     </Stack>
                   )}
                 </Stack>
 
-                <Alert severity="warning">
-                  <Typography variant="subtitle2" sx={{ mb: 0.5 }}>Validation Checks</Typography>
+                <Alert severity="info">
+                  <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
+                    Validation Checks
+                  </Typography>
                   <Typography variant="body2">• Hexadecimal characters only (0-9, A-F)</Typography>
                   <Typography variant="body2">• Valid prefix: 02/03 (compressed) or 04 (uncompressed)</Typography>
                   <Typography variant="body2">• Correct length: 66 chars (compressed) or 130 chars (uncompressed)</Typography>
