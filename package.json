@@ -11,6 +11,7 @@
         "preview": "vite preview",
         "test": "vitest run",
         "test:watch": "vitest",
+        "coverage": "vitest run --coverage --coverage.reporter=lcov",
         "typecheck": "tsc -b --noEmit"
     },
     "dependencies": {
@@ -40,6 +41,7 @@
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",
         "@vitejs/plugin-react-swc": "^4.3.3",
+        "@vitest/coverage-v8": "^5.1.0",
         "eslint": "^10.14.0",
         "eslint-plugin-react-hooks": "^7.1.1",
         "eslint-plugin-react-refresh": "^0.5.7",
